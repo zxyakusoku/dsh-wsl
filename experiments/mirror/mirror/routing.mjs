@@ -14,10 +14,11 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { isWsl, routeOf, toPage, toWsl, translate } from './ids.mjs'
-import { applyWorkspaceFrame, baselineFrames, localizeSessions, mergeWorkspaces, pathMapping, placeSession, prefixEvent, prefixProjections } from './sessions.mjs'
+import { applyWorkspaceFrame, baselineFrames, localizeControlFrame, localizeSessions, mergeWorkspaces, pathMapping, placeSession, prefixEvent, prefixProjections } from './sessions.mjs'
 import { remoteError, upgradeHeaders, WslMux } from './remote-mux.mjs'
-import { mapScheduleCwds, mergeDeleteInactive, mergeModelCatalog, mergePermissionCatalog, mergePresets, mergeScheduleCatalog, mergeScheduleList, mergeWebProviders, placeSchedule } from './hostlists.mjs'
+import { mapScheduleCwds, mapScheduleWorkspaces, mergeDeleteInactive, mergeModelCatalog, mergePermissionCatalog, mergePresets, mergeScheduleCatalog, mergeScheduleList, mergeWebProviders, placeSchedule } from './hostlists.mjs'
 import { createChoices, hasModel } from './refs.mjs'
+import { combineSearchDone, searchPayloadFor } from './search.mjs'
 import { admitted } from './agent/http.mjs'
 import { wslFilePath } from './paths.mjs'
 
@@ -39,6 +40,43 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
   let localWorkspaces
   let wslWorkspaces
   let twins = new Map()
+  const toWslPath = (path) => {
+    if (typeof path !== 'string' || path === '') return path
+    if (/^[\\/]{2}/.test(path)) return wslFilePath(path, distro()) ?? path
+    if (path.startsWith('/')) return path
+    return paths().toWsl(path)
+  }
+  const localizeResources = (resources) => (Array.isArray(resources)
+    ? resources.map((resource) => (resource && typeof resource.path === 'string' ? { ...resource, path: paths().toLocal(resource.path) } : resource))
+    : resources)
+  const twinLocalId = (workspaceId) => {
+    for (const [localId, twinId] of twins) if (twinId === workspaceId) return localId
+    return workspaceId
+  }
+  // DSH 0.4 workspaceFiles RPCs take a WorkspaceLocation ({ path, hostId? }) instead of the old path argument.
+  const wslWorkspaceFilesArgs = (args) => {
+    if (!args || typeof args !== 'object') return args
+    if (typeof args.path === 'string' && (!args.path.startsWith('/') || args.path.startsWith('//'))) {
+      const path = toWslPath(args.path)
+      if (path !== args.path) return { ...args, path }
+    }
+    const location = args.location
+    if (!location || typeof location !== 'object' || typeof location.path !== 'string') return args
+    let changed = false
+    let path = location.path
+    if (!path.startsWith('/') || path.startsWith('//')) {
+      const converted = toWslPath(path)
+      if (converted !== path) { path = converted; changed = true }
+    }
+    const options = args.options
+    let baseFile = options?.baseFile
+    if (typeof baseFile === 'string' && (!baseFile.startsWith('/') || baseFile.startsWith('//'))) {
+      const converted = toWslPath(baseFile)
+      if (converted !== baseFile) { baseFile = converted; changed = true }
+    }
+    if (!changed) return args
+    return { ...args, location: { ...location, path }, ...(baseFile !== options?.baseFile ? { options: { ...options, baseFile } } : {}) }
+  }
   const eventClients = new Map()   // this Host's $events client id → the WSL Host's
   // Creator (cordis) in a WSL task asks the page through $events: inspection queries and run approvals carry ids the
   // page answers with; plugin runs it starts are named by pluginRunId. Remembered so the answers go back to WSL.
@@ -124,6 +162,43 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
     const args = payload?.args ?? {}
     const local = (changed) => { replay(req, changed === undefined ? body : Buffer.from(JSON.stringify({ ...message, payload: { ...payload, args: changed } }))); return next() }
 
+    if (endpoint === 'workspace/checkResources') {
+      // DSH 0.4 asks a Host whether environment directories still exist. The answer names no Workspace or environment,
+      // so a page-side WSL directory is checked by the WSL Host; all other resources stay with this Host.
+      const resources = Array.isArray(args.request?.resources) ? args.request.resources : []
+      const hasWsl = resources.some((resource) => typeof resource?.path === 'string' && paths().insideWsl(resource.path) && wslFilePath(resource.path, distro()) !== undefined)
+      if (!hasWsl || !available()) return local()
+      try {
+        const converted = resources.map((resource) => (resource && typeof resource.path === 'string' ? { ...resource, path: toWslPath(resource.path) } : resource))
+        const result = await rpc(endpoint, { ...args, request: { ...args.request, resources: converted } })
+        if (result.ok && Array.isArray(result.value?.unavailable)) result.value = { ...result.value, unavailable: localizeResources(result.value.unavailable) }
+        return reply(res, message.rpcId, result)
+      } catch (error) {
+        debug('workspace/checkResources WSL failed, checking locally:', error.message)
+        return local()
+      }
+    }
+    if (endpoint === 'workspace/updateEnvironment' && typeof args.request?.environmentId === 'string') {
+      const route = routeOf({ request: { environmentId: args.request.environmentId } }, endpoint)
+      if (route === 'local') {
+        const response = await ownHost(req, pathname, body)
+        const result = response?.result
+        if (result?.ok && result.value?.environment) {
+          void syncTwinEnvironment(result.value.environment).catch((error) => debug('syncTwinEnvironment failed:', error.message))
+        }
+        return reply(res, message.rpcId, result ?? failure('internal', 'workspace/updateEnvironment failed'))
+      }
+      const request = args.request
+      const converted = { request: { ...request, resources: (request.resources ?? []).map((resource) => (resource && typeof resource.path === 'string' ? { ...resource, path: toWslPath(resource.path) } : resource)) } }
+      const result = await rpc(endpoint, translate(converted, false))
+      if (result.ok) {
+        const value = translate(result.value, true)
+        if (value?.environment) value.environment = { ...value.environment, resources: localizeResources(value.environment.resources) }
+        result.value = value
+      }
+      return reply(res, message.rpcId, result)
+    }
+
     if (MERGED_LISTS.has(endpoint)) {
       const [mine, theirs] = await Promise.all([ownHost(req, pathname, body), rpc(endpoint, translate(args, false)).catch((error) => { debug('merged list', endpoint, 'WSL failed:', error.message); return undefined })])
       debug('merged list', endpoint, 'local', mine?.result?.ok, mine?.result?.value?.items?.length, 'wsl', theirs?.ok, theirs?.value?.items?.length ?? theirs?.error?.code)
@@ -204,7 +279,7 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
     if (endpoint === 'schedule/create') {
       // A task that creates its Session runs where that Session would (the folder's run location); one delivered to
       // an existing Session goes with that Session (routeOf, below).
-      const place = placeSchedule(args.request, folderHost)
+      const place = placeSchedule(args.request, folderHost, workspaceHost)
       if (place !== 'by-id') {
         if (place.host === 'local') {
           const preset = args.request?.target?.create?.agentPreset
@@ -215,7 +290,19 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
           }
           return refusal ? reply(res, message.rpcId, refusal) : local()
         }
-        const result = await rpc(endpoint, toWslSchedule(args))
+        // A local Workspace whose sessions run in WSL is a folded twin: rewrite its id to the twin's id, creating
+        // the twin first when the WSL Host does not have one yet (DSH 0.3's cwd targets still go through mapScheduleCwds).
+        let send = args
+        const create = args.request?.target?.create
+        if (typeof create?.workspaceId === 'string' && !isWsl(create.workspaceId)) {
+          const localId = create.workspaceId
+          const ensured = await ensureTwin(localId)
+          if (ensured.error) return reply(res, message.rpcId, ensured.error)
+          const twin = ensured.twin
+          const { cwd, ...rest } = create
+          send = { ...args, request: { ...args.request, target: { ...args.request.target, create: { ...rest, workspaceId: twin } } } }
+        }
+        const result = await rpc(endpoint, toWslSchedule(send))
         return reply(res, message.rpcId, result.ok ? { ok: true, value: fromWslSchedule(result.value) } : result)
       }
     }
@@ -274,14 +361,20 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
       const { beforeSessionId, ...rest } = args.request
       return forward(res, pathname, message, { ...payload, args: { request: { ...rest, workspaceId: twin, ...(isWsl(beforeSessionId) ? { beforeSessionId } : {}) } } })
     }
+    // Editing a WSL scheduled task may send a Workspace id the page shows for a folded twin. Route it to the twin on
+    // the WSL Host before deciding the Host, or routeOf would see mixed Windows/WSL identities.
+    let routeArgs = args
+    if (endpoint === 'schedule/edit' && isWsl(args.request?.id) && args.request?.action === 'update' && args.request?.patch?.target) {
+      routeArgs = { ...args, request: { ...args.request, patch: { ...args.request.patch, target: mapScheduleWorkspaces(args.request.patch.target, (id) => (isWsl(id) ? id : twins.get(id) ?? id)) } } }
+    }
     let route
-    try { route = routeOf(args, endpoint) } catch (error) { return reply(res, message.rpcId, failure(error.code, error.message)) }
+    try { route = routeOf(routeArgs, endpoint) } catch (error) { return reply(res, message.rpcId, failure(error.code, error.message)) }
     if (route === 'local') return local()
-    if (endpoint.startsWith('workspaceFiles/') && typeof args.path === 'string' && (!args.path.startsWith('/') || args.path.startsWith('//'))) {
+    if (endpoint.startsWith('workspaceFiles/')) {
       // A WSL task's file named the way the page shows its folder (\\wsl.localhost\<distro>\…, D:\…): the WSL Host
       // reads it as /home/…, /mnt/d/…. Another distribution's path is left as it is (the WSL Host cannot read it).
-      const path = /^[\\/]{2}/.test(args.path) ? wslFilePath(args.path, distro()) ?? args.path : paths().toWsl(args.path)
-      if (path !== args.path) return forward(res, pathname, message, { ...payload, args: { ...args, path } })
+      const converted = wslWorkspaceFilesArgs(args)
+      if (converted !== args) return forward(res, pathname, message, { ...payload, args: converted })
     }
     if (endpoint === 'sessionReferenceResolver/candidates') {
       // @-mentions in a WSL task list that Host's tasks; their folders are shown as the sidebar shows them.
@@ -313,13 +406,25 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
 
   // Scheduled tasks of the WSL Host: ids prefixed, and the folder a task creates its Session in shown in this Host's
   // form (\\wsl.localhost\…, D:\…), as the folder list of the schedule page names it.
-  const fromWslSchedule = (value) => mapScheduleCwds(translate(value, true), (cwd) => paths().toLocal(cwd))
-  const toWslSchedule = (args) => mapScheduleCwds(translate(args, false), (cwd) => paths().toWsl(cwd))
+  const fromWslSchedule = (value) => mapScheduleWorkspaces(
+    mapScheduleCwds(translate(value, true), (cwd) => paths().toLocal(cwd)),
+    twinLocalId,
+  )
+  const toWslSchedule = (args) => mapScheduleCwds(
+    translate(mapScheduleWorkspaces(args, (id) => (isWsl(id) ? id : twins.get(id) ?? id)), false),
+    (cwd) => paths().toWsl(cwd),
+  )
   /** Where a new Session in this folder runs: in WSL for a folder that lives there or whose run location is WSL. */
   function folderHost(cwd) {
     if (paths().insideWsl(cwd)) return 'wsl'
     const same = process.platform === 'win32' ? (a, b) => a?.toLowerCase() === b?.toLowerCase() : (a, b) => a === b
     const folder = localWorkspaces?.items.find((w) => same(w.path, cwd))
+    return folder !== undefined && runTargets.get(folder.workspaceId) === 'wsl' ? 'wsl' : 'local'
+  }
+  /** Where a new Session in this Workspace runs: WSL for a WSL Workspace or a local one whose run location is WSL. */
+  function workspaceHost(workspaceId) {
+    if (isWsl(workspaceId)) return 'wsl'
+    const folder = localWorkspaces?.items.find((w) => w.workspaceId === workspaceId)
     return folder !== undefined && runTargets.get(folder.workspaceId) === 'wsl' ? 'wsl' : 'local'
   }
 
@@ -339,6 +444,47 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
     return failure('agent-preset/not-found', pick({ zh: `"${row.name ?? id}" 模式来自 WSL 中的插件，只能用于在 WSL 中运行的任务。请在输入框下方把运行位置切换到 WSL。`, en: `The "${row.name ?? id}" mode comes from a plugin in WSL and works only for tasks that run in WSL. Switch the run location under the input box to WSL.` }))
   }
 
+  /** The WSL twin of a local Workspace, created (with all of its DSH 0.4 environment folders) when missing. */
+  async function ensureTwin(localWorkspaceId) {
+    const local = localWorkspaces?.items.find((workspace) => workspace.workspaceId === localWorkspaceId)
+    if (local === undefined) return { error: failure('wsl/unknown-folder', 'This folder is not known yet; reopen the page and try again.') }
+    if (twins.has(localWorkspaceId)) return { twin: twins.get(localWorkspaceId) }
+    const localEnvironment = localWorkspaces?.environments?.find((environment) => environment.environmentId === local.defaultEnvironmentId)
+    const resources = (localEnvironment?.resources ?? []).filter((resource) => resource?.kind === 'dir' && typeof resource.path === 'string')
+    const mainPath = resources[0]?.path ?? local.path
+    const created = await rpc('workspace/create', { request: { path: toWslPath(mainPath) } })
+    if (!created.ok) return { error: created }
+    const workspace = created.value?.workspace
+    if (!workspace || typeof workspace.workspaceId !== 'string') return { error: failure('internal', 'Workspace creation returned no workspace.') }
+    const twin = toPage(workspace.workspaceId)
+    twins.set(localWorkspaceId, twin)
+    if (resources.length > 1 && typeof workspace.defaultEnvironmentId === 'string') {
+      const converted = resources.map((resource) => ({ ...resource, path: toWslPath(resource.path) }))
+      const updated = await rpc('workspace/updateEnvironment', { request: { environmentId: workspace.defaultEnvironmentId, resources: converted } })
+      if (!updated.ok) debug('ensureTwin updateEnvironment failed:', updated.error?.message ?? updated.error?.code)
+    }
+    return { twin }
+  }
+
+  /** Keep a folded WSL twin's environment in step when a local workspace's folders change. */
+  async function syncTwinEnvironment(localEnvironment) {
+    if (!localEnvironment || typeof localEnvironment.environmentId !== 'string') return
+    const local = localWorkspaces?.items.find((workspace) => workspace.defaultEnvironmentId === localEnvironment.environmentId)
+    const twin = local && twins.get(local.workspaceId)
+    if (!twin) return
+    const remoteWorkspace = wslWorkspaces?.items.find((workspace) => workspace.workspaceId === twin)
+    if (!remoteWorkspace || typeof remoteWorkspace.defaultEnvironmentId !== 'string') return
+    const resources = (localEnvironment.resources ?? []).filter((resource) => resource?.kind === 'dir' && typeof resource.path === 'string')
+    if (resources.length === 0) return
+    const result = await rpc('workspace/updateEnvironment', {
+      request: {
+        environmentId: toWsl(remoteWorkspace.defaultEnvironmentId),
+        resources: resources.map((resource) => ({ ...resource, path: toWslPath(resource.path) })),
+      },
+    })
+    if (!result.ok) debug('syncTwinEnvironment failed:', result.error?.message ?? result.error?.code)
+  }
+
   async function create(req, res, next, message, args, local) {
     const request = args.request ?? {}
     if (request.workspaceId === undefined && paths().insideWsl(request.cwd)) {
@@ -349,12 +495,9 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
     const place = placeSession(request, { target, twin: twins.get(request.workspaceId) })
     if (place.host === 'local') return local({ ...args, request: place.request })
     if (place.needsTwin) {
-      const folder = localWorkspaces?.items.find((w) => w.workspaceId === request.workspaceId)
-      if (folder === undefined) return reply(res, message.rpcId, failure('wsl/unknown-folder', 'This folder is not known yet; reopen the page and try again.'))
-      const created = await rpc('workspace/create', { request: { path: paths().toWsl(folder.path) } })
-      if (!created.ok) return reply(res, message.rpcId, created)
-      place.request.workspaceId = toPage(created.value.workspace.workspaceId)
-      twins.set(request.workspaceId, place.request.workspaceId)
+      const ensured = await ensureTwin(request.workspaceId)
+      if (ensured.error) return reply(res, message.rpcId, ensured.error)
+      place.request.workspaceId = ensured.twin
     }
     const result = await rpc('session/create', translate({ request: place.request }, false))
     return reply(res, message.rpcId, result.ok ? { ok: true, value: translate(result.value, true) } : result)
@@ -437,8 +580,16 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
   const gateway = ctx.typertGateway
   const ownOpen = Object.hasOwn(gateway, 'openWireStream')
   const originalOpen = gateway.openWireStream
+  const wirePayloadForWsl = (endpoint, payload) => {
+    const translated = translate(payload, false)
+    if (!endpoint.startsWith('workspaceFiles/')) return translated
+    const args = translated?.args
+    const converted = wslWorkspaceFilesArgs(args)
+    return converted === args ? translated : { ...translated, args: converted }
+  }
   gateway.openWireStream = async function (endpoint, payload, uplink, peer, signal, control, window) {
     const native = () => originalOpen.call(this, endpoint, payload, uplink, peer, signal, control, window)
+    if (endpoint === 'session/searchStream') return mergeSearchStream(payload, uplink, peer, signal, control, window)
     // The merged streams take in the WSL Host whenever it comes: one opened before WSL connected (Desktop starting,
     // the person still setting WSL up) keeps trying it, and picks it up once it is there.
     if (MERGED_STREAMS.has(endpoint)) return merged(endpoint, payload, signal, await native())
@@ -447,10 +598,48 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
     try { route = routeOf(payload?.args, endpoint) } catch (error) { throw remoteError({ code: error.code, message: error.message }) }
     if (route === 'local') return native()
     return (async function* () {
-      for await (const value of mux.open(endpoint, translate(payload, false), signal, uplink)) yield translate(value, true)
+      for await (const value of mux.open(endpoint, wirePayloadForWsl(endpoint, payload), signal, uplink)) yield translate(value, true)
     })()
   }
   ctx.effect(() => () => { if (ownOpen) gateway.openWireStream = originalOpen; else delete gateway.openWireStream }, 'wsl-mirror: restore gateway')
+
+  /** DSH 0.4's merged `session/searchStream`: local matches, then WSL matches, then one combined `done` frame. */
+  async function* mergeSearchStream(payload, uplink, peer, signal, control, window) {
+    const native = await originalOpen.call(gateway, 'session/searchStream', searchPayloadFor(payload, 'local'), uplink, peer, signal, control, window)
+    if (!available()) { yield* native; return }
+    const scope = new AbortController()
+    const combined = AbortSignal.any([signal, scope.signal])
+    const wslPayload = translate(searchPayloadFor(payload, 'wsl'), false)
+    const iterator = mux.open('session/searchStream', wslPayload, combined)[Symbol.asyncIterator]()
+    const nextRemote = () => iterator.next().then((result) => ({ result }), (error) => ({ error }))
+    let pending = nextRemote()
+    let localDone
+    let remoteDone
+    try {
+      for await (const frame of native) {
+        if (frame?.type === 'matches') yield frame
+        else if (frame?.type === 'done') localDone = frame
+      }
+      for (;;) {
+        const outcome = await pending
+        if (outcome.error) throw outcome.error
+        const { value: frame, done } = outcome.result
+        if (done) break
+        if (frame?.type === 'matches') yield translate(frame, true)
+        else if (frame?.type === 'done') remoteDone = frame
+        pending = nextRemote()
+      }
+    } catch (error) {
+      if (signal.aborted) throw error
+      if (!localDone) throw error
+      logger.debug('wsl-mirror: session/searchStream from WSL failed: %s', error.message)
+    } finally {
+      scope.abort()
+      void Promise.resolve(iterator.return?.()).catch(() => {})
+    }
+    if (localDone) yield combineSearchDone(localDone, remoteDone)
+    else if (!signal.aborted) throw new Error('session/searchStream ended without a done frame')
+  }
 
   /** One merged stream: this Host's (`native`, already open) and the WSL Host's, kept open with retries. */
   async function* merged(endpoint, payload, signal, native) {
@@ -472,7 +661,7 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
           continue
         }
         try {
-          for await (const value of mux.open(endpoint, translate(payload, false), combined)) { attempt = 0; queue.push({ source: 'wsl', value: translate(value, true) }) }
+          for await (const value of mux.open(endpoint, wirePayloadForWsl(endpoint, payload), combined)) { attempt = 0; queue.push({ source: 'wsl', value: translate(value, true) }) }
         } catch (error) { if (combined.aborted) return; if (attempt === 0) logger.debug('wsl-mirror: %s from WSL: %s', endpoint, error.message) }
         queue.push({ source: 'wsl', down: true })
         await new Promise((r) => { const t = setTimeout(r, Math.min(10_000, 500 * 2 ** Math.min(attempt, 5))); combined.addEventListener('abort', () => { clearTimeout(t); r() }, { once: true }) })
@@ -512,6 +701,7 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
   async function* followControl(queue, signal) {
     // One baseline per stream generation, from both Hosts; the WSL Host gets a short grace period.
     const snapshots = {}
+    const dirHosts = new Map()
     const waiting = new Set(['local', 'wsl'])
     const buffered = []
     const grace = setTimeout(() => queue.push({ source: 'wsl', down: true }), 3000)
@@ -523,10 +713,13 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
         if (waiting.size > 0) {
           if (item.down) waiting.delete('wsl')
           else if (item.value.type === 'baseline') {
-            Object.assign(snapshots, item.source === 'wsl' ? prefixProjections(item.value.value).projections : item.value.value.projections)
+            Object.assign(snapshots, item.source === 'wsl' ? prefixProjections(item.value.value, paths(), dirHosts).projections : item.value.value.projections)
             waiting.delete(item.source)
-          } else buffered.push(item.value)
-          if (waiting.size === 0) { yield { type: 'baseline', value: { projections: snapshots } }; yield* buffered.splice(0) }
+          } else buffered.push({ source: item.source, value: item.value })
+          if (waiting.size === 0) {
+            yield { type: 'baseline', value: { projections: snapshots } }
+            for (const entry of buffered.splice(0)) yield entry.source === 'wsl' ? localizeControlFrame(entry.value, paths(), dirHosts) : entry.value
+          }
           continue
         }
         if (item.down) continue
@@ -534,10 +727,10 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
           // The page does not reopen a failed control stream, so a WSL Host that connects late (it starts with the
           // Desktop, after the page) or reconnects is folded in as one projection frame per Session: the page's
           // stores keep the higher seq per key, as with any live frame.
-          if (item.source === 'wsl') { yield* baselineFrames(prefixProjections(item.value.value)); continue }
+          if (item.source === 'wsl') { yield* baselineFrames(prefixProjections(item.value.value, paths(), dirHosts)); continue }
           throw remoteError({ code: 'gateway/carrier', message: 'Session control restarted.' })
         }
-        yield item.value
+        yield item.source === 'wsl' ? localizeControlFrame(item.value, paths(), dirHosts) : item.value
       }
     } finally { clearTimeout(grace) }
   }

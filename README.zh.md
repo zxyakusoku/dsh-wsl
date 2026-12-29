@@ -4,11 +4,11 @@
 
 # dsh-wsl
 
-**下一版 0.1.15：** WSL 插件详情页支持手动检查版本、选择正式版或测试版并更新；安装前可预览 npm 插件的说明文档。标签先解析为明确版本，再交给官方安装器安装并核对版本；失败可查看具体诊断和日志。现有会话、配置和启停状态保留。
+**支持 DSH 0.4：** 已适配工作区环境、流式会话搜索、`WorkspaceLocation` 文件接口、按工作区 ID 创建定时任务、新的编辑工作区文件夹选择器，以及打包后 Desktop 的插件说明图片。DSH 0.2.x 和 0.3.x 仍然支持。
 
 **让 Windows 版 DeepSeek Harness 把任务放进 WSL 运行，界面还是 Desktop 的窗口**
 
-[![npm](https://img.shields.io/npm/v/@herenfor/dsh-wsl?label=npm&color=cb3837)](https://www.npmjs.com/package/@herenfor/dsh-wsl) ![DSH 0.2.x](https://img.shields.io/badge/DSH-0.2.x-4d6bfe) ![测试版](https://img.shields.io/badge/%E7%8A%B6%E6%80%81-%E6%B5%8B%E8%AF%95%E7%89%88-orange) [![MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+[![npm](https://img.shields.io/npm/v/@herenfor/dsh-wsl?label=npm&color=cb3837)](https://www.npmjs.com/package/@herenfor/dsh-wsl) ![DSH 0.2–0.4](https://img.shields.io/badge/DSH-0.2--0.4-4d6bfe) ![测试版](https://img.shields.io/badge/%E7%8A%B6%E6%80%81-%E6%B5%8B%E8%AF%95%E7%89%88-orange) [![MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
 
 [English](README.md) · 中文
 
@@ -49,25 +49,26 @@
 
 复用模式会自动识别 PATH 和常见独立安装目录中的 DSH；一般无需填写入口。手动入口在「高级」中设置。已有 pnpm 版本路径会在对应稳定包入口有效时自动修复；升级后重新检查即可识别新版本。
 
-需要 Windows 10 或 11 上的 DSH Desktop 0.2.x 和 WSL 2。功能细节、其他安装方式、更新、卸载、排错和已知限制，见[插件说明](experiments/mirror/mirror/README.zh.md)。
+需要 Windows 10 或 11 上的 DSH Desktop 0.2.x–0.4.x 和 WSL 2。功能细节、其他安装方式、更新、卸载、排错和已知限制，见[插件说明](experiments/mirror/mirror/README.zh.md)。
 
 ## 本次更新
 
-WSL 插件页将「只在 Desktop 中」改为「仅此配置」，将「与 web 共用」改为「跟随 web 配置」，并增加悬停说明。两种标签描述的是 **WSL 内的配置归属**；同步失败时会明确指出当前配置已完成、来源配置未同步。中英文对应更新。
+桥接现在会在两边之间同步 DSH 0.4 的工作区环境，合并流式 `session/searchStream` 搜索结果，按 `WorkspaceLocation` 路由 `workspaceFiles` 调用，并让定时任务留在正确的工作区（包括折叠的 WSL 双胞胎）。同时适配多文件补齐、脚本隔离的客户端行、新的编辑工作区文件夹选择槽位，以及打包后 Desktop 的插件说明图片。
 
 ## 已测版本
 
-在 DSH **0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.4** 上测试过。各次验证的范围不同：
+在 DSH **0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.4、0.4.0-rc.1** 上测试过。各次验证的范围不同：
 
 | 验证记录 | 插件版本 | DSH 版本 | 范围 |
 | --- | --- | --- | --- |
-| 本次本机候选 | **0.1.18** | **0.3.0-rc.4** | 78 项单元测试（含 `daemon.mjs` 直连探测与 Consomme 下 `localAddress: 127.0.0.2` 回退）；真实管理器与隔离双 Host 7/7 生命周期测试；真实 `0.3.0-rc.4` 宿主经 `localAddress: 127.0.0.2` 的 HTTP/RPC 零告警实测（本机为 mirrored 模式，真实 Consomme 与打包后 Windows 安装待发版后确认） |
+| 本次 DSH 0.4 兼容候选（工作树，未发版） | **0.1.18 工作树** | **0.4.0-rc.1** | 88 项单元测试；真实 `0.4.0-rc.1` 管理器与隔离双 Host 7/7 生命周期测试；6/6 项 DSH 0.4 接口实测（工作区环境、`workspaceFiles` location、环境编辑/检查、合并 `session/searchStream` 实际命中 2 条、定时任务 `workspaceId`/双胞胎、`models/catalog`）；原生 Windows Desktop 与真实 WSL 待验 |
+| 上一版本机候选 | **0.1.18** | **0.3.0-rc.4** | 78 项单元测试（含 `daemon.mjs` 直连探测与 Consomme 下 `localAddress: 127.0.0.2` 回退）；真实管理器与隔离双 Host 7/7 生命周期测试；真实 `0.3.0-rc.4` 宿主经 `localAddress: 127.0.0.2` 的 HTTP/RPC 零告警实测（本机为 mirrored 模式，真实 Consomme 与打包后 Windows 安装待发版后确认） |
 | 上一版候选 | **0.1.17** | **0.3.0-rc.2** | 75 项单元测试（`follow.mjs` 本地 `file://` URL 改写与重复 id 折叠）；7/7 隔离生命周期测试；本机 `web`/`desktop-wsl` 同步零漂移 |
 | 最近真实 Desktop + WSL 联调 | **0.1.16**（WSL 侧含 `follow.mjs` 修复） | Desktop / WSL 均 **0.3.0-rc.2** | WSL 升级后自动发现、真实桥接在线、WSL 已启用插件零异常、预设正常；原生 Electron 窗口交互点击待补 |
 | 此前 `0.3.0-rc.1` 兼容适配 | **0.1.16** | Desktop / WSL 均 **0.3.0-rc.1** | 面向 DSH 0.3.0 的桥接、路由、探测与客户端适配 |
 | 历史 `0.2.2` 验证记录 | **0.1.12–0.1.15** | **0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3** | 历史原生 Desktop 入口迁移、隔离生命周期测试与中英文截图核验 |
 
-本次本机候选使用两个隔离 Linux Host 模拟 Desktop/WSL 生命周期，并在真实 `0.3.0-rc.4` 宿主上验证了 `localAddress: 127.0.0.2` 通路；真实 `networkingMode=consomme` 环境确认与 `0.1.18` 正式包在 Windows Desktop 端的安装待发版后验证。
+本次 DSH 0.4 兼容候选使用两个隔离 Linux Host 模拟 Desktop/WSL，并运行真实 `0.4.0-rc.1` 安装；原生 Windows Electron 窗口、真实 WSL/Consomme 环境以及把 0.4 适配改动发布到 npm 仍待所有者验收。
 
 ---
 

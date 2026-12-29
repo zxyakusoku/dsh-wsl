@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { routeOf, translate } from '../mirror/ids.mjs'
-import { mapScheduleCwds, mergeDeleteInactive, mergeScheduleCatalog, mergeScheduleList, placeSchedule } from '../mirror/hostlists.mjs'
+import { mapScheduleCwds, mapScheduleWorkspaces, mergeDeleteInactive, mergeScheduleCatalog, mergeScheduleList, placeSchedule } from '../mirror/hostlists.mjs'
 
 const S = 'session-11111111-2222-3333-4444-555555555555'
 const task = (id, extra = {}) => ({ id, kind: 'after', title: 't', prompt: 'p', status: 'active', target: { kind: 'session', sessionId: S }, involvedSessionIds: [S], ...extra })
@@ -40,12 +40,19 @@ test('a page of the merged list: active first, then the window the page asked fo
 
 test('a task that creates its Session runs where that Session would', () => {
   const where = (cwd) => (cwd.startsWith('\\\\wsl.localhost\\') || cwd === 'D:\\wsl-run' ? 'wsl' : 'local')
+  const whereWorkspace = (id) => (id === 'wsl:own' || id === 'D:\\wsl-run' ? 'wsl' : 'local')
   assert.equal(placeSchedule({ target: { kind: 'session', sessionId: `wsl:${S}` } }, where), 'by-id')
   assert.deepEqual(placeSchedule({ target: { kind: 'new', create: { cwd: '\\\\wsl.localhost\\Ubuntu\\home\\me\\p' } } }, where), { host: 'wsl' })
   assert.deepEqual(placeSchedule({ target: { kind: 'new_once', create: { cwd: 'D:\\wsl-run' } } }, where), { host: 'wsl' })
   assert.deepEqual(placeSchedule({ target: { kind: 'new', create: { cwd: 'D:\\here' } } }, where), { host: 'local' })
   assert.deepEqual(placeSchedule({ target: { kind: 'new' } }, where), { host: 'local' })
   assert.deepEqual(placeSchedule({}, where), { host: 'local' })
+  // DSH 0.4 names a Workspace by id instead of setting create.cwd.
+  assert.deepEqual(placeSchedule({ target: { kind: 'new', create: { workspaceId: 'wsl:own' } } }, where, whereWorkspace), { host: 'wsl' })
+  assert.deepEqual(placeSchedule({ target: { kind: 'new_once', create: { workspaceId: 'D:\\wsl-run' } } }, where, whereWorkspace), { host: 'wsl' })
+  assert.deepEqual(placeSchedule({ target: { kind: 'new', create: { workspaceId: 'local' } } }, where, whereWorkspace), { host: 'local' })
+  // A Workspace takes precedence over cwd when both are present (DSH rejects both together, but placement stays stable).
+  assert.deepEqual(placeSchedule({ target: { kind: 'new', create: { workspaceId: 'local', cwd: 'D:\\wsl-run' } } }, where, whereWorkspace), { host: 'local' })
 })
 
 test('the folder of a task that creates its Session is shown in this Host\'s form', () => {
@@ -53,4 +60,19 @@ test('the folder of a task that creates its Session is shown in this Host\'s for
   const value = [{ id: 'x', target: { kind: 'new_once', create: { cwd: '/home/me/p', agentPreset: 'tuned' } } }, { id: 'y', target: { kind: 'session', sessionId: S } }, { id: 'z', target: { kind: 'new', create: {} } }]
   assert.deepEqual(mapScheduleCwds(value, up), [{ id: 'x', target: { kind: 'new_once', create: { cwd: '/HOME/ME/P', agentPreset: 'tuned' } } }, value[1], value[2]])
   assert.deepEqual(mapScheduleCwds({ request: { target: { kind: 'new', create: { cwd: 'a' } } } }, up), { request: { target: { kind: 'new', create: { cwd: 'A' } } } })
+})
+
+test('the Workspace of a task that creates its Session is mapped through a folded twin', () => {
+  const rewrite = (id) => (id === 'local' ? 'wsl:twin' : id)
+  const value = [
+    { id: 'x', target: { kind: 'new_once', create: { workspaceId: 'local', agentPreset: 'tuned' } } },
+    { id: 'y', target: { kind: 'new', create: { workspaceId: 'wsl:own' } } },
+    { id: 'z', target: { kind: 'session', sessionId: S } },
+  ]
+  assert.deepEqual(mapScheduleWorkspaces(value, rewrite), [
+    { id: 'x', target: { kind: 'new_once', create: { workspaceId: 'wsl:twin', agentPreset: 'tuned' } } },
+    { id: 'y', target: { kind: 'new', create: { workspaceId: 'wsl:own' } } },
+    value[2],
+  ])
+  assert.deepEqual(mapScheduleWorkspaces({ request: { patch: { target: { kind: 'new', create: { workspaceId: 'local' } } } } }, rewrite), { request: { patch: { target: { kind: 'new', create: { workspaceId: 'wsl:twin' } } } } })
 })

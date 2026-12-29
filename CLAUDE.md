@@ -5,7 +5,7 @@
 ## 现在的状态
 
 - 本地包版本及已发布版本以 `package.json` 和 npm registry 为准，不把旧说明里的版本当作当前状态。
-- 已测试 DSH 0.2.2-rc.1、rc.2 和 rc.3。rc.3 的具体范围与限制见四份 README；对应真实 Desktop 验收使用 0.1.12-dev.1 候选包。
+- 当前工作树已适配 DSH 0.4.0-rc.1（隔离双 Host 实测，未在原生 Windows Desktop/WSL 验收）；历史 DSH 0.2.x/0.3.x 验收范围与限制见四份 README 和 `docs/compatibility.json`。
 - 每个版本修了什么、为什么，见 [docs/deployment.md](docs/deployment.md) 后半部分（一个 bug 一节）。设计决定见 `docs/` 其他文档。
 
 ## 正在做的

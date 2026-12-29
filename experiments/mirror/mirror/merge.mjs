@@ -60,6 +60,8 @@ export function mergeGraphs(local, remote, order, builtinHere = new Set()) {
   // bootstrap phase. Keep the Host's phase and the ordered row's metadata.
   const phases = new Map(remote.graph.batches.flatMap(batch => batch.entries.map(id => [id, batch.phase])))
   for (const row of entries) if (mirrored.has(row.id)) {
+    // DSH 0.4's boot manifest rejects a batch that names a script-isolated row; such a row loads from its own `url`.
+    if (row.isolation === 'script' || row.isolation === 'scriptandstyle') continue
     batches.push({ phase: phases.get(row.id) ?? 'application', url: row.url, rev: row.rev, entries: [row.id] })
   }
   const rev = createHash('sha256').update(JSON.stringify({ entries, batches })).digest('base64url').slice(0, 12)

@@ -8,7 +8,7 @@
 import { isWsl, toPage } from './ids.mjs'
 import { toWindowsSpec, toWslSpec } from './paths.mjs'
 
-const empty = () => ({ items: [], archivedSessionIds: [], pinnedSessionIds: [] })
+const empty = () => ({ items: [], environments: [], archivedSessionIds: [], pinnedSessionIds: [] })
 
 /** How the WSL Host names a path of this Host, and how this Host shows a WSL Host path. */
 export function pathMapping(platform, distro) {
@@ -24,14 +24,37 @@ export function pathMapping(platform, distro) {
 
 /** Apply one `workspace/follow` frame to a source's state. */
 export function applyWorkspaceFrame(state, frame) {
+  const current = state ?? empty()
   switch (frame.type) {
-    case 'baseline': case 'replace': return { ...frame.value, items: [...frame.value.items] }
-    case 'upsert': return { ...state, items: [...state.items.filter((w) => w.workspaceId !== frame.workspace.workspaceId), frame.workspace] }
-    case 'remove': return { ...state, items: state.items.filter((w) => w.workspaceId !== frame.workspaceId) }
-    case 'order': return { ...state, items: [...state.items].sort((a, b) => frame.workspaceIds.indexOf(a.workspaceId) - frame.workspaceIds.indexOf(b.workspaceId)) }
-    case 'archived': return { ...state, archivedSessionIds: frame.archivedSessionIds }
-    case 'pinned': return { ...state, pinnedSessionIds: frame.pinnedSessionIds }
-    default: return state
+    case 'baseline': case 'replace':
+      // DSH 0.4 adds the default environment of every Workspace to the baseline/replace value.
+      return { ...frame.value, items: [...frame.value.items], environments: [...(frame.value.environments ?? [])] }
+    case 'upsert': return { ...current, items: [...current.items.filter((w) => w.workspaceId !== frame.workspace.workspaceId), frame.workspace] }
+    case 'remove': return { ...current, items: current.items.filter((w) => w.workspaceId !== frame.workspaceId) }
+    case 'order': return { ...current, items: [...current.items].sort((a, b) => frame.workspaceIds.indexOf(a.workspaceId) - frame.workspaceIds.indexOf(b.workspaceId)) }
+    case 'archived': return { ...current, archivedSessionIds: frame.archivedSessionIds }
+    case 'pinned': return { ...current, pinnedSessionIds: frame.pinnedSessionIds }
+    case 'environment': {
+      const list = current.environments ?? []
+      const at = list.findIndex((environment) => environment.environmentId === frame.environment.environmentId)
+      return { ...current, environments: at === -1 ? [...list, frame.environment] : list.map((environment, index) => (index === at ? frame.environment : environment)) }
+    }
+    case 'environmentRemoved':
+      return { ...current, environments: (current.environments ?? []).filter((environment) => environment.environmentId !== frame.environmentId) }
+    default: return current
+  }
+}
+
+/** An environment as this Host's page shows it: WSL directory resources become Windows/WSL UNC paths. */
+export function localizeEnvironment(environment, paths) {
+  if (!environment || typeof environment !== 'object') return environment
+  return {
+    ...environment,
+    resources: (environment.resources ?? []).map((resource) => (
+      resource?.kind === 'dir' && typeof resource.path === 'string'
+        ? { ...resource, path: paths.toLocal(resource.path) }
+        : resource
+    )),
   }
 }
 
@@ -40,28 +63,67 @@ export function applyWorkspaceFrame(state, frame) {
  * (local workspaceId → WSL workspaceId, both as the page names them).
  */
 export function mergeWorkspaces(local = empty(), wsl = empty(), paths) {
-  const byWslPath = new Map(wsl.items.map((w) => [w.path, w]))
+  const mine = { ...empty(), ...(local ?? {}) }
+  const theirs = { ...empty(), ...(wsl ?? {}) }
+  // DSH 0.4 allows several Workspaces to start in one directory; only a path unique on both sides is treated as a twin.
+  const countPaths = (items) => {
+    const counts = new Map()
+    for (const item of items) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
+    return counts
+  }
+  const localCounts = countPaths(mine.items)
+  const wslCounts = countPaths(theirs.items)
+  const byWslPath = new Map(theirs.items.map((w) => [w.path, w]))
   const twins = new Map()
-  const items = local.items.map((w) => {
+  const items = mine.items.map((w) => {
+    if (localCounts.get(w.path) !== 1 || wslCounts.get(paths.toWsl(w.path)) !== 1) return w
     const twin = byWslPath.get(paths.toWsl(w.path))
     if (!twin) return w
     twins.set(w.workspaceId, twin.workspaceId)
     return { ...w, sessionIds: [...w.sessionIds, ...twin.sessionIds] }
   })
   const folded = new Set(twins.values())
-  for (const w of wsl.items) if (!folded.has(w.workspaceId)) items.push({ ...w, path: paths.toLocal(w.path) })
+  for (const w of theirs.items) if (!folded.has(w.workspaceId)) items.push({ ...w, path: paths.toLocal(w.path) })
+  // Folded twin Workspaces are not shown as rows, so their environments are not shown either.
+  const foldedEnvironments = new Set(theirs.items.filter((w) => folded.has(w.workspaceId)).map((w) => w.defaultEnvironmentId))
+  const environments = [
+    ...(mine.environments ?? []),
+    ...(theirs.environments ?? []).filter((environment) => !foldedEnvironments.has(environment.environmentId)).map((environment) => localizeEnvironment(environment, paths)),
+  ]
   return {
     value: {
       items,
-      archivedSessionIds: [...local.archivedSessionIds, ...wsl.archivedSessionIds],
-      pinnedSessionIds: [...local.pinnedSessionIds, ...wsl.pinnedSessionIds],
+      environments,
+      archivedSessionIds: [...mine.archivedSessionIds, ...theirs.archivedSessionIds],
+      pinnedSessionIds: [...mine.pinnedSessionIds, ...theirs.pinnedSessionIds],
     },
     twins,
   }
 }
 
+/** Projection values whose working directory is a local path (not an execution host's own directory). */
+function localizeWorkingDirectory(values, paths) {
+  if (!values || typeof values !== 'object') return values
+  if (values.workingDirectoryHost && typeof values.workingDirectoryHost === 'object') return values
+  if (typeof values.workingDirectory !== 'string') return values
+  return { ...values, workingDirectory: paths.toLocal(values.workingDirectory) }
+}
+
 /** Session summaries from the WSL Host, with paths as this Host shows them. */
-export const localizeSessions = (items, paths) => items.map((s) => (typeof s.cwd === 'string' ? { ...s, cwd: paths.toLocal(s.cwd) } : s))
+export const localizeSessions = (items, paths) => items.map((session) => {
+  if (!session || typeof session !== 'object') return session
+  let out = session
+  if (typeof session.cwd === 'string') out = { ...out, cwd: paths.toLocal(session.cwd) }
+  if (session.projections?.values) {
+    const values = localizeWorkingDirectory(session.projections.values, paths)
+    if (values !== session.projections.values) out = { ...out, projections: { ...session.projections, values } }
+  }
+  if (session.projectionValues) {
+    const values = localizeWorkingDirectory(session.projectionValues, paths)
+    if (values !== session.projectionValues) out = { ...out, projectionValues: values }
+  }
+  return out
+})
 
 /** A `session/control` baseline as live projection frames, one per Session (for a baseline that arrives late). */
 export const baselineFrames = (baseline) => Object.entries(baseline.projections ?? {}).map(([sessionId, block]) => ({
@@ -71,16 +133,49 @@ export const baselineFrames = (baseline) => Object.entries(baseline.projections 
   changes: Object.entries(block.values ?? {}).map(([key, val]) => ({ key, val })),
 }))
 
-/** `session/control` baseline from the WSL Host: its projections are keyed by Session id. */
-export const prefixProjections = (baseline) => ({
+/** `session/control` baseline from the WSL Host: its projections are keyed by Session id, and local paths localized. */
+export const prefixProjections = (baseline, paths, hosts) => ({
   ...baseline,
-  projections: Object.fromEntries(Object.entries(baseline.projections ?? {}).map(([id, block]) => [toPage(id), block])),
+  projections: Object.fromEntries(Object.entries(baseline.projections ?? {}).map(([id, block]) => {
+    const values = paths ? localizeWorkingDirectory(block?.values, paths) : block?.values
+    if (hosts) hosts.set(toPage(id), block?.values?.workingDirectoryHost ?? null)
+    return [toPage(id), values === block?.values ? block : { ...block, values }]
+  })),
 })
+
+/** One live WSL control frame: localize `workingDirectory` when that Session is not following an execution host. */
+export function localizeControlFrame(frame, paths, hosts = new Map()) {
+  if (!frame || frame.type !== 'projection' || !Array.isArray(frame.changes)) return frame
+  const hostChange = frame.changes.find((change) => change.key === 'workingDirectoryHost')
+  if (hostChange) hosts.set(frame.sessionId, hostChange.val)
+  const activeHost = hosts.get(frame.sessionId)
+  let changed = false
+  const changes = frame.changes.map((change) => {
+    if (change.key === 'workingDirectory' && typeof change.val === 'string' && !activeHost) {
+      changed = true
+      return { ...change, val: paths.toLocal(change.val) }
+    }
+    return change
+  })
+  return changed ? { ...frame, changes } : frame
+}
 
 /** One `$events` frame from the WSL Host: `api-session/*` events name their Session as the first argument. */
 export function prefixEvent(frame) {
-  if (frame.type === 'emit' && /^api-session\//.test(frame.event) && typeof frame.args?.[0] === 'string' && !isWsl(frame.args[0])) {
-    return { ...frame, args: [toPage(frame.args[0]), ...frame.args.slice(1)] }
+  if (frame.type === 'emit' && /^api-session\//.test(frame.event)) {
+    const [first, ...rest] = frame.args ?? []
+    if (typeof first === 'string' && !isWsl(first)) return { ...frame, args: [toPage(first), ...rest] }
+    // api-session/added carries a SessionSummary object rather than a bare Session id.
+    if (first && typeof first === 'object' && typeof first.sessionId === 'string' && !isWsl(first.sessionId)) {
+      return {
+        ...frame,
+        args: [{
+          ...first,
+          sessionId: toPage(first.sessionId),
+          ...(typeof first.parentSessionId === 'string' && !isWsl(first.parentSessionId) ? { parentSessionId: toPage(first.parentSessionId) } : {}),
+        }, ...rest],
+      }
+    }
   }
   return frame
 }

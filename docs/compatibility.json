@@ -5,7 +5,8 @@
     "0.2.2-rc.3",
     "0.3.0-rc.1",
     "0.3.0-rc.2",
-    "0.3.0-rc.4"
+    "0.3.0-rc.4",
+    "0.4.0-rc.1"
   ],
   "latestAcceptance": {
     "date": "2026-12-14",
@@ -14,6 +15,16 @@
     "wslDshVersion": "0.3.0-rc.2",
     "scope": "真实 Windows Desktop 0.3.0-rc.2 与 WSL 0.3.0-rc.2 联调：自动识别升级后的 WSL DSH、桥接在线、desktop-wsl 全部已启用插件零异常、预设正常；0.1.17 的 follow.mjs 修复部署到本机 WSL 桥接后，web 与 desktop-wsl 的重复配置已收敛且二次同步零写入",
     "limits": "本次未在原生 Electron 窗口内手工新建会话点击验收；0.1.18 的 Consomme 修复在真实 networkingMode=consomme 环境下的端到端确认待发版后复核"
+  },
+  "dsh04CandidateVerification": {
+    "date": "2026-12-28",
+    "pluginVersion": "0.1.18 (unreleased DSH 0.4 worktree)",
+    "dshVersion": "0.4.0-rc.1",
+    "unitTestsPassed": 88,
+    "lifecycleChecks": "7/7",
+    "extendedFeatureChecks": "6/6",
+    "scope": "88 项单元测试；真实 DSH 0.4.0-rc.1 管理器与隔离双 Host 7/7 生命周期测试；隔离双 Host 上的 6 项 DSH 0.4 接口实测：workspace/follow 环境、workspaceFiles location、workspace/updateEnvironment 与 checkResources、合并 session/searchStream（实际命中 2 条含 WSL 前缀）、schedule workspaceId 与折叠 twin、models/catalog 与 settings/describe",
+    "limits": "Desktop 由隔离 Linux 私有模拟副本充当，未在原生 Windows Electron 窗口及真实 WSL/Consomme 环境验收；0.4 适配改动尚未发布到 npm，四份 README 与发布预演需在所有者发版前再次核对"
   },
   "rc4CandidateVerification": {
     "date": "2026-12-18",

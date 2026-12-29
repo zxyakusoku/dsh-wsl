@@ -239,7 +239,9 @@ export function evaluate({ desktopVersion, listing, chosen = {}, probe }) {
   if (distro.version === 1) return { ...base, state: 'wsl1' }
   if (!probe) return { ...base, state: 'error', error: 'cannot look into the distribution' }
   const nodeFor = (pkg) => {
-    const target = /^0\.3\./.test(desktopVersion) ? `^${NODE_VERSION} || >=26.13.1` : ''
+    // DSH 0.3 and newer (including 0.4) publish the Node 24/26 requirements; while a WSL copy is being aligned,
+    // probe and install the Node line those releases require before updating DSH itself.
+    const target = /^0\.(?:[3-9]|[1-9]\d)\./.test(desktopVersion) ? `^${NODE_VERSION} || >=26.13.1` : ''
     const range = target && !compatibleRelease(pkg?.version, desktopVersion) ? target : pkg?.engines || target
     const matches = nodeRequirement(range)
     const ok = (n) => matches(n.version)

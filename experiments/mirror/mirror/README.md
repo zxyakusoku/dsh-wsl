@@ -22,9 +22,9 @@ Lets DeepSeek Harness Desktop on Windows run tasks in WSL. For a task that runs 
 
 ## Requirements
 
-- DSH Desktop 0.2.x on Windows 10 or 11.
+- DSH Desktop 0.2.x–0.4.x on Windows 10 or 11.
 - WSL 2 with a Linux distribution: Ubuntu, Debian or whichever you have. If WSL is not installed yet, there is no distribution, or the distribution still runs on WSL 1, the setup window lists the commands to run in PowerShell.
-- A DSH in WSL whose version matches Desktop in its first two parts (for example both 0.2.x). Without one, the plugin lists the install commands; it can run them for you or hand them to the Windows DSH (step 3 below).
+- A DSH in WSL whose version matches Desktop in its first two parts (for example both 0.4.x). Without one, the plugin lists the install commands; it can run them for you or hand them to the Windows DSH (step 3 below).
 
 ## Install
 
@@ -36,7 +36,7 @@ Lets DeepSeek Harness Desktop on Windows run tasks in WSL. For a task that runs 
    - **Reuse your dsh**: offered when WSL already has dsh. Desktop shares data with the dsh you use in WSL yourself, so tasks show up on both; plugins follow your own dsh too (see "Installing plugins in WSL" below); updates update both. The plugin looks for `dsh` on your PATH (including a login shell's), in `~/.local/bin`, `/usr/local/bin`, `/usr/bin`, and in the global folders of nvm, fnm, pnpm, bun and `~/.npm-global`. If yours is somewhere else (installed into a project folder, or started by a script of your own), enter its location in the setup window: the command, the `@deepseek-ai/dsh` package folder or its `lib/bin.js`.
    - **A separate copy for this plugin**: installed in `~/.dsh-wsl/dsh` with its data in `~/.dsh-wsl/home`, leaving your own dsh alone. About 250 MB to download, about 900 MB installed.
 
-   If Node.js or DSH is missing, the window lists the commands to run, and under "Where setup looked" which places were checked. Node.js must be as new as your DSH asks for (24.9 or newer for DSH 0.2); one installed with nvm, fnm, asdf, mise or Volta is found too, so with nvm you can also run `nvm install 24` and click "Check again". Click "Install automatically", click "Let DSH install it" to have the Windows DSH run them, or run them yourself in a WSL terminal. The plugin never downloads anything in the background on its own.
+   If Node.js or DSH is missing, the window lists the commands to run, and under "Where setup looked" which places were checked. Node.js must be as new as your DSH asks for (24.22.3 or newer, or 26.13.1+, for DSH 0.3/0.4; 24.9 or newer for DSH 0.2); one installed with nvm, fnm, asdf, mise or Volta is found too, so with nvm you can also run `nvm install 24` and click "Check again". Click "Install automatically", click "Let DSH install it" to have the Windows DSH run them, or run them yourself in a WSL terminal. The plugin never downloads anything in the background on its own.
 
    To open this window again later, click "WSL environment settings…" in the run-location menu under the input box. There you can:
    - Switch the run mode. After switching, tasks from the other way no longer show in the list; their data is not deleted.
@@ -55,21 +55,22 @@ The install box in step 1 also takes these, but a plugin installed this way cann
 
 ## This update
 
-The WSL plugin page now uses **“This profile only”** and **“Follows web”**, with hover explanations of the profiles inside WSL. Sync failures distinguish the completed change in the current profile from a failed update to the source profile. Chinese and English wording are updated together.
+This worktree adds DSH 0.4 support: Workspace environments and the new environment RPCs, merged streamed session search, `WorkspaceLocation` file calls, workspace-id scheduled tasks with folded WSL twins, the Edit workspace folder-flow slot, packaged-Desktop preview images, multi-file bundle patches, script-isolated client rows, and 0.4 settings/model-catalog handling. DSH 0.2/0.3 wire branches remain in place.
 
 ## Tested versions
 
-Tested with DSH **0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.3.0-rc.1, 0.3.0-rc.2 and 0.3.0-rc.4**. The scope differs between records:
+Tested with DSH **0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.3.0-rc.1, 0.3.0-rc.2, 0.3.0-rc.4 and 0.4.0-rc.1**. The scope differs between records:
 
 | Verification | Plugin version | DSH version | Scope |
 | --- | --- | --- | --- |
-| Current local candidate | **0.1.18** | **0.3.0-rc.4** | 78 unit tests (including `daemon.mjs` TCP probe and `localAddress: 127.0.0.2` fallback for WSL Consomme); real manager and two isolated Hosts 7/7 lifecycle checks; real `0.3.0-rc.4` HTTP/RPC check over `localAddress: 127.0.0.2` (tested on mirrored WSL; live `networkingMode=consomme` and packaged Windows install pending publish) |
+| Current local candidate (DSH 0.4 compatibility, unreleased worktree) | **0.1.18 worktree** | **0.4.0-rc.1** | 88 unit tests; real `0.4.0-rc.1` manager and two isolated Hosts 7/7 lifecycle checks; 6/6 DSH 0.4 feature checks (Workspace environments, `workspaceFiles` locations, environment edit/check, merged `session/searchStream` with 2 real matches, schedule `workspaceId`/twin, `models/catalog`); native Windows Desktop and real WSL pending |
+| Previous local candidate | **0.1.18** | **0.3.0-rc.4** | 78 unit tests (including `daemon.mjs` TCP probe and `localAddress: 127.0.0.2` fallback for WSL Consomme); real manager and two isolated Hosts 7/7 lifecycle checks; real `0.3.0-rc.4` HTTP/RPC check over `localAddress: 127.0.0.2` (tested on mirrored WSL; live `networkingMode=consomme` and packaged Windows install pending publish) |
 | Previous local candidate | **0.1.17** | **0.3.0-rc.2** | 75 unit tests (`follow.mjs` profile-local `file://` URL rewrite and duplicate-id deduplication); 7/7 isolated lifecycle checks; zero-drift sync across local `web` and `desktop-wsl` profiles |
 | Latest native Desktop + WSL check | **0.1.16** (+ `follow.mjs` fix in WSL) | Desktop / WSL both **0.3.0-rc.2** | Auto-discovery after WSL upgrade, live bridge connected, all enabled WSL plugins healthy with 0 broken presets; Electron window UI clicks pending |
 | Earlier `0.3.0-rc.1` compatibility work | **0.1.16** | Desktop / WSL both **0.3.0-rc.1** | Bridge, routing, setup and client updates for DSH 0.3.0 |
 | Historical `0.2.2` records | **0.1.12–0.1.15** | **0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3** | Historical native Desktop entry migration, isolated lifecycle checks, and Chinese/English screenshot checks |
 
-The current candidate setup uses two isolated Linux Hosts in the Desktop and WSL roles plus live `0.3.0-rc.4` HTTP/RPC verification over `localAddress: 127.0.0.2`. Live `networkingMode=consomme` confirmation and native Desktop installation of the published `0.1.18` package happen after release.
+The DSH 0.4 candidate uses two isolated Linux Hosts in the Desktop and WSL roles running real `0.4.0-rc.1` installations. Native Windows Electron UI checks, a real WSL/Consomme run, and publishing these 0.4 compatibility changes to npm remain for the owner.
 
 ## Features in detail
 
@@ -148,6 +149,7 @@ Plugins → "WSL (distribution)" → enter an npm package name, git URL or local
 - Closing Desktop stops the WSL side as well; WSL tasks do not keep running in the background, and WSL's scheduled tasks run only while Desktop is open.
 - Referring to another task with @ works only within one side: a WSL task is offered WSL tasks, a Windows task Windows tasks.
 - The "All plugins" page in Settings lists Windows plugins only; WSL plugins are on the "WSL (distribution)" tab.
+- DSH 0.4 allows several Workspaces to start in one directory. The mirror only folds local and WSL Workspaces into one row when the path is unique on both sides; other Workspaces stay separate. Editing a local Workspace's environment also updates its folded WSL twin.
 
 ## Screenshot credits
 

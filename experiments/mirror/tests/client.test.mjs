@@ -27,7 +27,7 @@ for (const specifier of [primitives, `${primitives}/client`]) {
     })
     assert.equal(slots.get('plugins.tab').row.id, 'wsl-plugins')
     assert.equal(slots.get('conversation.hero.options').row.id, 'wsl-run-target')
-    for (const name of ['conversation.hero.workspace', 'sidebar.workspaces', 'workspace.picker']) {
+    for (const name of ['conversation.hero.workspace', 'sidebar.workspaces', 'workspace.picker', 'workspace.dialogs']) {
       assert.equal(typeof slots.get(`${name}.directoryFlow`).component, 'function')
     }
   })

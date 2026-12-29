@@ -42,13 +42,15 @@ const ID_FIELDS = {
   permission: { defaultPreset: 'permissionPresets' },
   web: { searchProvider: 'searchProviders', fetchProvider: 'fetchProviders' },
 }
-const MODEL_PAIRS = { 'agent-default-model': ['provider', 'model'] }
+const MODEL_PAIRS = { 'agent-default-model': ['provider', 'model', 'reasoningEffort'] }
+// A model route stored on its own (not as provider/model fields).
+const MODEL_ROUTES = { 'subagent-model-selection-settings': ['defaultModel'] }
 const MODEL_LISTS = { 'subagent-model-selection-settings': ['allowedModels'] }
 export const REFERENCE_NAMESPACES = new Set([...Object.keys(ID_FIELDS), ...Object.keys(MODEL_PAIRS), ...Object.keys(MODEL_LISTS)])
 
 /** The reference fields of one namespace's user section (what is kept as the person's choice). */
 export function referencePart(ns, section = {}) {
-  const keys = [...Object.keys(ID_FIELDS[ns] ?? {}), ...(MODEL_PAIRS[ns] ?? []), ...(MODEL_LISTS[ns] ?? [])]
+  const keys = [...Object.keys(ID_FIELDS[ns] ?? {}), ...(MODEL_PAIRS[ns] ?? []), ...(MODEL_ROUTES[ns] ?? []), ...(MODEL_LISTS[ns] ?? [])]
   return Object.fromEntries(keys.filter((k) => section?.[k] !== undefined).map((k) => [k, section[k]]))
 }
 
@@ -66,6 +68,12 @@ export function resolveSection(ns, section = {}, roster = {}) {
   const pair = MODEL_PAIRS[ns]
   if (pair && typeof out[pair[0]] === 'string' && typeof out[pair[1]] === 'string' && !has(roster.models, MODEL(out[pair[0]], out[pair[1]]))) {
     delete out[pair[0]]; delete out[pair[1]]
+    for (const option of pair.slice(2)) delete out[option]
+  }
+  for (const field of MODEL_ROUTES[ns] ?? []) {
+    const route = out[field]
+    if (route && typeof route === 'object' && typeof route.provider === 'string' && typeof route.model === 'string'
+      && !has(roster.models, MODEL(route.provider, route.model))) delete out[field]
   }
   for (const field of MODEL_LISTS[ns] ?? []) {
     if (Array.isArray(out[field])) out[field] = out[field].filter((m) => !m || typeof m !== 'object' || has(roster.models, MODEL(m.provider, m.model)))
@@ -148,7 +156,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * @param call - { windows(endpoint, args, cookie), wsl(endpoint, args) } → the call's value, or throws.
  */
 export function createChoices({ load = () => undefined, save = () => {}, call, version, cacheMs = 2000, now = Date.now }) {
-  const calls = /^0\.(?:3\.|2\.3\b)/.test(version) ? { ...ROSTER_CALLS, models: ['models/catalog', {}] } : ROSTER_CALLS
+  // DSH 0.3 renamed the model catalog Remote from session/modelCatalog to models/catalog; 0.4 keeps the new name.
+  const calls = /^0\.(?:(?:[3-9]|[1-9]\d)\.|2\.3\b)/.test(version) ? { ...ROSTER_CALLS, models: ['models/catalog', {}] } : ROSTER_CALLS
   let state = load() ?? {}
   let cookie
   const cache = { windows: undefined, wsl: undefined }

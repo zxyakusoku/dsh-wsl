@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const AGENT = 'dsh-wsl-agent'
@@ -26,6 +26,15 @@ export const STATE_DIR = join(homedir(), '.dsh-wsl', 'follow')
 
 const bundlesOf = (pkg) => (Array.isArray(pkg?.dsh?.profile?.bundles) ? pkg.dsh.profile.bundles : [])
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+/** The patch files a bundle package declares, relative to its package directory (DSH 0.4 permits a list). */
+export function bundlePatchFiles(dir, pkg) {
+  const declared = pkg?.dsh?.bundle?.patch
+  const files = (Array.isArray(declared) ? declared : typeof declared === 'string' ? [declared] : [])
+    .filter((file) => typeof file === 'string' && file !== '')
+    .map((file) => join(dir, file))
+  return files.length > 0 ? files : [join(dir, 'cordis.patch.yml')]
+}
 
 /** The package a module name belongs to: `dsh-x/part` → dsh-x, `@scope/name/part` → @scope/name, or a node_modules path/URL. */
 export const packageOf = (name) => {
@@ -39,8 +48,8 @@ export const packageOf = (name) => {
  * desktop-wsl's plugin manifest after following the source. `state` is what the last sync followed ({ deps, bundles }).
  * @returns { add: [[name, spec]], remove: [name], bundles: [...], state }
  */
-export function planManifest(source, target, state = {}) {
-  const sourceDeps = Object.fromEntries(Object.entries(source.dependencies ?? {}).filter(([name]) => name !== AGENT && name !== WINDOWS_BUNDLE))
+export function planManifest(source, target, state = {}, resolveSpec = (spec) => spec) {
+  const sourceDeps = Object.fromEntries(Object.entries(source.dependencies ?? {}).filter(([name]) => name !== AGENT && name !== WINDOWS_BUNDLE).map(([name, spec]) => [name, resolveSpec(spec)]))
   const sourceBundles = bundlesOf(source).filter((n) => n !== AGENT && n !== WINDOWS_BUNDLE && !BASE.has(n))
   const targetDeps = target.dependencies ?? {}
   const add = Object.entries(sourceDeps).filter(([name, spec]) => targetDeps[name] !== spec)
@@ -53,12 +62,24 @@ export function planManifest(source, target, state = {}) {
   return { add, remove, bundles, state: { deps: Object.keys(sourceDeps), bundles: sourceBundles } }
 }
 
-/** Entry ids a bundle inserts (its cordis.patch.yml `insert:` lists, at any depth): its own entries. */
+/** Entry ids a bundle inserts (`insert:` lists and group configs, at any depth): its own entries. */
 export function insertedIds(items) {
   const ids = new Set()
-  // An inserted entry may insert entries of its own.
-  const entries = (list) => { for (const entry of Array.isArray(list) ? list : []) { if (typeof entry?.id === 'string') ids.add(entry.id); entries(entry?.insert) } }
-  for (const item of Array.isArray(items) ? items : []) if (item && typeof item === 'object') entries(item.insert)
+  // An inserted entry may insert entries of its own, and a group carries child entries in `config`.
+  const entries = (list) => {
+    for (const entry of Array.isArray(list) ? list : []) {
+      if (typeof entry?.id === 'string') ids.add(entry.id)
+      if (entry?.insert) entries(entry.insert)
+      if (entry?.group === true && Array.isArray(entry.config)) entries(entry.config)
+    }
+  }
+  const looksLikeEntries = (list) => Array.isArray(list) && list.some((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string')
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || typeof item !== 'object') continue
+    if (item.insert) entries(item.insert)
+    if (item.group === true && Array.isArray(item.config)) entries(item.config)
+    else if (looksLikeEntries(item.config)) entries(item.config)
+  }
   return ids
 }
 
@@ -159,7 +180,7 @@ export function syncFollow({ home, from, to, dshEntry, run, log, stateDir = STAT
 
   // 1. Plugins and their on/off.
   let target = readJson(join(targetDir, 'package.json')) ?? {}
-  const plan = planManifest(source, target, state)
+  const plan = planManifest(source, target, state, (spec) => resolveRelativeSpec(spec, sourceDir))
   if (plan.add.length) {
     const r = run(['plugin', '--profile', to, 'add', '--prefer-offline', ...plan.add.map(([name, spec]) => installArg(name, spec))])
     log(`follow: add ${plan.add.map(([n]) => n).join(', ')}: exit ${r.status}${r.status === 0 ? '' : ` ${r.stderr.trim().slice(-300)}`}`)
@@ -185,8 +206,12 @@ export function syncFollow({ home, from, to, dshEntry, run, log, stateDir = STAT
     const followed = new Set(Object.keys(source.dependencies ?? {}).filter((n) => n !== AGENT))
     const owned = new Set()
     for (const name of followed) {
-      const file = join(targetDir, 'node_modules', ...name.split('/'), 'cordis.patch.yml')
-      try { for (const id of insertedIds(yaml.load(readFileSync(file, 'utf8')))) owned.add(id) } catch {}
+      const dir = join(targetDir, 'node_modules', ...name.split('/'))
+      let pkg
+      try { pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) } catch {}
+      for (const file of bundlePatchFiles(dir, pkg)) {
+        try { for (const id of insertedIds(yaml.load(readFileSync(file, 'utf8')))) owned.add(id) } catch {}
+      }
     }
     // An entry a followed plugin inserts is its config even when it runs an official module (a preset, say).
     const isFollowed = (item) => owned.has(item.id) || (typeof item.name === 'string' && followed.has(packageOf(item.name)))
@@ -208,6 +233,14 @@ export function syncFollow({ home, from, to, dshEntry, run, log, stateDir = STAT
 /** The `pnpm add` argument for a dependency as a manifest records it. */
 export const installArg = (name, spec) => (typeof spec !== 'string' || spec === '' ? name
   : /^(link:|file:|git[+:@]|ssh:|github:|gitlab:|bitbucket:|gist:|https?:|\/|\.)/.test(spec) || /^[\w.-]+\/[\w.-]+(?:#.*)?$/.test(spec) ? spec : `${name}@${spec}`)
+
+/** Resolve a relative `file:`/`link:` dependency against the profile that declared it (DSH 0.4 anchors to process cwd). */
+export function resolveRelativeSpec(spec, dir) {
+  if (typeof spec !== 'string' || typeof dir !== 'string') return spec
+  const match = /^(file:|link:)(.*)$/s.exec(spec)
+  if (!match || match[2] === '' || match[2].startsWith('/') || /^[A-Za-z]:[\\/]/.test(match[2]) || match[2].startsWith('~/')) return spec
+  return `${match[1]}${resolve(dir, match[2])}`
+}
 
 /** A manifest dependency is a version/range, whereas an incoming request already has a complete install spec. */
 export const sourceInstallSpec = (manifest, name, fallback) => Object.hasOwn(manifest?.dependencies ?? {}, name)
@@ -235,7 +268,8 @@ export function changeSource({ home, from, action, name, spec, run }) {
   const has = typeof name === 'string' && (official || name in (pkg.dependencies ?? {}))
   if (action === 'install' || action === 'update') {
     if (action === 'update' && !has) return { skipped: 'not in the source' }
-    const r = run(['plugin', '--profile', from, 'add', ...(action === 'update' ? ['--save-exact'] : []), spec])
+    const targetSpec = typeof spec === 'string' ? resolveRelativeSpec(spec, dir) : spec
+    const r = run(['plugin', '--profile', from, 'add', ...(action === 'update' ? ['--save-exact'] : []), targetSpec])
     if (r.status !== 0) return { error: runError(r) }
     // Updating a package must not turn a disabled bundle back on in the source profile.
     if (action === 'update') return { ok: true }

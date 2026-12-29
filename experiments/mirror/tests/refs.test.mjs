@@ -5,7 +5,7 @@ import { mergeModelCatalog, mergePermissionCatalog, mergePresets, mergeWebProvid
 import { sharedNamespaces } from '../mirror/settings.mjs'
 
 test('model references resolve through the catalog of the active DSH release', async () => {
-  for (const [version, method] of [['0.2.2-rc.5', 'session/modelCatalog'], ['0.3.0-rc.1', 'models/catalog']]) {
+  for (const [version, method] of [['0.2.2-rc.5', 'session/modelCatalog'], ['0.3.0-rc.1', 'models/catalog'], ['0.4.0-rc.1', 'models/catalog']]) {
     const call = async endpoint => endpoint === method ? { groups: [{ id: 'local', models: [{ id: 'qwen' }] }] } : undefined
     const choices = createChoices({ version, call: { windows: call, wsl: call } })
     for (const side of ['windows', 'wsl']) {
@@ -34,10 +34,13 @@ test('a choice one Host lacks is not kept there: that Host uses its own default'
   assert.deepEqual(resolveSection('agent-preset-registry', { selectedDefault: 'tuned' }, wsl), { selectedDefault: 'tuned' })
   assert.deepEqual(resolveSection('permission', { defaultPreset: 'locked' }, windows), {})
   assert.deepEqual(resolveSection('web', { searchProvider: 'auto', fetchProvider: 'http' }, windows), { fetchProvider: 'http' })
-  assert.deepEqual(resolveSection('agent-default-model', { provider: 'local', model: 'qwen', reasoningEffort: 'high' }, windows), { reasoningEffort: 'high' })
+  assert.deepEqual(resolveSection('agent-default-model', { provider: 'local', model: 'qwen', reasoningEffort: 'high' }, windows), {})
+  assert.deepEqual(resolveSection('agent-default-model', { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' }, windows), { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' })
   assert.deepEqual(resolveSection('agent-default-model', { provider: 'local', model: 'qwen' }, wsl), { provider: 'local', model: 'qwen' })
   const allowed = { enabled: true, allowedModels: [{ provider: 'deepseek-official', model: 'deepseek-flash' }, { provider: 'local', model: 'qwen' }] }
   assert.deepEqual(resolveSection('subagent-model-selection-settings', allowed, windows).allowedModels, [{ provider: 'deepseek-official', model: 'deepseek-flash' }])
+  assert.deepEqual(resolveSection('subagent-model-selection-settings', { ...allowed, defaultModel: { provider: 'local', model: 'qwen' } }, windows).defaultModel, undefined)
+  assert.deepEqual(resolveSection('subagent-model-selection-settings', { ...allowed, defaultModel: { provider: 'local', model: 'qwen' } }, wsl).defaultModel, { provider: 'local', model: 'qwen' })
   // A list that could not be read keeps the value; other namespaces are untouched.
   assert.deepEqual(resolveSection('agent-preset-registry', { selectedDefault: 'tuned' }, rosterOf({})), { selectedDefault: 'tuned' })
   assert.deepEqual(resolveSection('ui-theme', { preference: 'dark' }, windows), { preference: 'dark' })
@@ -52,6 +55,7 @@ test('what the person means after a page write', () => {
   assert.deepEqual(intendedSection('mutate', { ops: [{ op: 'unset', path: ['selectedDefault'] }] }, current), {})
   assert.deepEqual(applyOps({ a: { b: 1 } }, [{ op: 'set', path: ['a', 'c'], value: 2 }, { op: 'unset', path: ['a', 'b'] }]), { a: { c: 2 } })
   assert.deepEqual(referencePart('web', { searchProvider: 'auto', fetchProvider: 'http', other: 1 }), { searchProvider: 'auto', fetchProvider: 'http' })
+  assert.deepEqual(referencePart('agent-default-model', { provider: 'p', model: 'm', reasoningEffort: 'high', other: 1 }), { provider: 'p', model: 'm', reasoningEffort: 'high' })
   assert.deepEqual(overlayView({ ns: 'web', user: {}, value: { searchProvider: 'x', fetchProvider: 'http' } }, { searchProvider: 'auto' }),
     { ns: 'web', user: { searchProvider: 'auto' }, value: { searchProvider: 'auto', fetchProvider: 'http' } })
 })
@@ -127,6 +131,14 @@ test('permission presets, search providers and models list both sides', () => {
   assert.deepEqual(models.groups.map((g) => [g.name, g.models.map((m) => m.name ?? m.id)]), [['P', ['A', 'B · WSL']], ['Q · WSL', ['c']]])
   assert.deepEqual(models.default, { provider: 'q', model: 'c' })
   assert.deepEqual(models.routableProviders, ['p', 'q'])
+  const detailed = mergeModelCatalog(
+    { default: { provider: 'p', model: 'a' }, routableProviders: ['p'], groups: [{ id: 'p', name: 'P', models: [{ id: 'a' }] }], failures: [{ id: 'p', name: 'P', message: 'own' }], auxiliarySlots: [{ id: 'title', settingsNs: 'auxiliary-model-title', label: { en: 'Title' } }], auxiliaryAutomatic: 'primary' },
+    { default: { provider: 'q', model: 'c' }, routableProviders: ['q'], groups: [{ id: 'q', name: 'Q', models: [{ id: 'c' }] }], failures: [{ id: 'p', name: 'P', message: 'dup' }, { id: 'q', name: 'Q', message: 'remote' }], auxiliarySlots: [{ id: 'title', settingsNs: 'auxiliary-model-title', label: { en: 'Title' } }, { id: 'notes', settingsNs: 'auxiliary-model-notes', label: { en: 'Notes' } }], auxiliaryAutomatic: { provider: 'q', model: 'c' } },
+    {},
+  )
+  assert.deepEqual(detailed.failures, [{ id: 'p', name: 'P', message: 'own' }, { id: 'q', name: 'Q', message: 'remote' }])
+  assert.deepEqual(detailed.auxiliarySlots.map((slot) => slot.settingsNs), ['auxiliary-model-title', 'auxiliary-model-notes'])
+  assert.equal(detailed.auxiliaryAutomatic, 'primary')
 })
 
 test('a value the WSL Host already uses as its default is not written again on every pass', async () => {

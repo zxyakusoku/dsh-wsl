@@ -4,11 +4,11 @@
 
 # dsh-wsl
 
-**Coming in 0.1.15:** Manually check for and install updates from a WSL plugin’s detail page, with explicit prerelease selection. Preview an npm plugin’s description before installation. Tags resolve to an exact version before the native installer runs and verifies the result; failures show diagnostics and logs. Existing sessions, settings and enabled states are preserved.
+**DSH 0.4 support:** Workspace environments, streamed session search, workspace-file locations, workspace-id scheduled tasks, the new Edit workspace folder picker and packaged Desktop plugin-preview images are adapted for DSH 0.4. DSH 0.2.x and 0.3.x remain supported.
 
 **Run DeepSeek Harness tasks in WSL from the Windows Desktop window**
 
-[![npm](https://img.shields.io/npm/v/@herenfor/dsh-wsl?label=npm&color=cb3837)](https://www.npmjs.com/package/@herenfor/dsh-wsl) ![DSH 0.2.x](https://img.shields.io/badge/DSH-0.2.x-4d6bfe) ![beta](https://img.shields.io/badge/status-beta-orange) [![MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+[![npm](https://img.shields.io/npm/v/@herenfor/dsh-wsl?label=npm&color=cb3837)](https://www.npmjs.com/package/@herenfor/dsh-wsl) ![DSH 0.2–0.4](https://img.shields.io/badge/DSH-0.2--0.4-4d6bfe) ![beta](https://img.shields.io/badge/status-beta-orange) [![MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
 
 English · [中文](README.zh.md)
 
@@ -49,25 +49,26 @@ English · [中文](README.zh.md)
 
 Reuse mode detects DSH on PATH and in common standalone install folders, so an entry usually needs no input. Manual entries are under “Advanced”. Saved pnpm version paths are repaired when the corresponding stable package entry is valid; check again after upgrading to pick up the new version.
 
-Needs DSH Desktop 0.2.x on Windows 10 or 11, and WSL 2. Feature details, other ways to install, updates, uninstalling, troubleshooting and known limitations are in the [plugin's README](experiments/mirror/mirror/README.md).
+Needs DSH Desktop 0.2.x–0.4.x on Windows 10 or 11, and WSL 2. Feature details, other ways to install, updates, uninstalling, troubleshooting and known limitations are in the [plugin's README](experiments/mirror/mirror/README.md).
 
 ## This update
 
-The WSL plugin page now uses **“This profile only”** and **“Follows web”**, with hover explanations of the profiles inside WSL. Sync failures distinguish the completed change in the current profile from a failed update to the source profile. Chinese and English wording are updated together.
+The bridge now carries DSH 0.4 Workspace environments across both Hosts, merges the streamed `session/searchStream` search results, routes `workspaceFiles` calls with `WorkspaceLocation`, and keeps scheduled tasks on the right Workspace (including folded WSL twins). It also handles DSH 0.4 patch lists, script-isolated client rows, the new Edit workspace folder-flow slot, and plugin-preview images in packaged Desktop.
 
 ## Tested versions
 
-Tested with DSH **0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.3.0-rc.1, 0.3.0-rc.2 and 0.3.0-rc.4**. The scope differs between records:
+Tested with DSH **0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.3.0-rc.1, 0.3.0-rc.2, 0.3.0-rc.4 and 0.4.0-rc.1**. The scope differs between records:
 
 | Verification | Plugin version | DSH version | Scope |
 | --- | --- | --- | --- |
-| Current local candidate | **0.1.18** | **0.3.0-rc.4** | 78 unit tests (including `daemon.mjs` TCP probe and `localAddress: 127.0.0.2` fallback for WSL Consomme); real manager and two isolated Hosts 7/7 lifecycle checks; real `0.3.0-rc.4` HTTP/RPC check over `localAddress: 127.0.0.2` (tested on mirrored WSL; live `networkingMode=consomme` and packaged Windows install pending publish) |
+| Current local candidate (DSH 0.4 compatibility, unreleased worktree) | **0.1.18 worktree** | **0.4.0-rc.1** | 88 unit tests; real `0.4.0-rc.1` manager and two isolated Hosts 7/7 lifecycle checks; 6/6 DSH 0.4 feature checks (Workspace environments, `workspaceFiles` locations, environment edit/check, merged `session/searchStream` with 2 real matches, schedule `workspaceId`/twin, `models/catalog`); native Windows Desktop and real WSL pending |
+| Previous local candidate | **0.1.18** | **0.3.0-rc.4** | 78 unit tests (including `daemon.mjs` TCP probe and `localAddress: 127.0.0.2` fallback for WSL Consomme); real manager and two isolated Hosts 7/7 lifecycle checks; real `0.3.0-rc.4` HTTP/RPC check over `localAddress: 127.0.0.2` (tested on mirrored WSL; live `networkingMode=consomme` and packaged Windows install pending publish) |
 | Previous local candidate | **0.1.17** | **0.3.0-rc.2** | 75 unit tests (`follow.mjs` profile-local `file://` URL rewrite and duplicate-id deduplication); 7/7 isolated lifecycle checks; zero-drift sync across local `web` and `desktop-wsl` profiles |
 | Latest native Desktop + WSL check | **0.1.16** (+ `follow.mjs` fix in WSL) | Desktop / WSL both **0.3.0-rc.2** | Auto-discovery after WSL upgrade, live bridge connected, all enabled WSL plugins healthy with 0 broken presets; Electron window UI clicks pending |
 | Earlier `0.3.0-rc.1` compatibility work | **0.1.16** | Desktop / WSL both **0.3.0-rc.1** | Bridge, routing, setup and client updates for DSH 0.3.0 |
 | Historical `0.2.2` records | **0.1.12–0.1.15** | **0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3** | Historical native Desktop entry migration, isolated lifecycle checks, and Chinese/English screenshot checks |
 
-The current candidate setup uses two isolated Linux Hosts in the Desktop and WSL roles plus live `0.3.0-rc.4` HTTP/RPC verification over `localAddress: 127.0.0.2`. Live `networkingMode=consomme` confirmation and native Desktop installation of the published `0.1.18` package happen after release.
+The DSH 0.4 candidate uses two isolated Linux Hosts in the Desktop and WSL roles running real `0.4.0-rc.1` installations. Native Windows Electron UI checks, a real WSL/Consomme run, and publishing the 0.4 compatibility changes to npm remain for the owner.
 
 ---
 

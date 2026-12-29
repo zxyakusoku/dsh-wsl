@@ -60,7 +60,7 @@
 | 设置接口 | `mirror/index.mjs` | `/wsl-bridge/setup`：GET 返回状态、命令、提示词、安装进度；POST `{action:'recheck'}` 重新检查并连接，POST `{distro}` / `{mode}` 切换发行版、运行方式并记到 `~/.dsh-wsl/config.json`，POST `{action:'install'}` 在 WSL 里运行 `installScript`（先停守护进程，再安装），期间不连接，完成后自动连接。`run-target`、`install-target` 也带上状态 |
 | 版本 | `merge.mjs` 的 `compatibleReleases`、`setup.mjs` 的 `compareVersions` | 前两段相同即可连接；semver 顺序（预发布排在正式版前，数字段按数字比较） |
 | 插件自动更新 | `mirror/selfupdate.mjs` | 启动一分钟后检查一次，之后每 6 小时一次：`pluginManager.listBundles` 确认自己是从仓库安装的（`updatable`），`listVersions` 列出新版本，`pickUpdate` 选最新的、声明了组合包、不被 `engines.dsh` 拒绝、没有弃用、且不是预发布（除非当前就是预发布）的版本，`updateBundle` 替换。失败时 DSH 会装回旧版本。WSL 端插件和连接文件随之在下次连接时更新（STAMP）。`config.json` 的 `autoUpdate: false` 关闭；设置窗口底部显示插件版本、状态、“检查更新”和开关 |
-| 版本范围 | `mirror/package.json` | `engines.dsh: ">=0.2.0-0 <0.3.0-0"`。DSH 按 `includePrerelease` 比较，所以 0.2.x 的预发布也在范围内，0.3 的预发布不在 |
+| 版本范围 | `mirror/package.json` | `engines.dsh: ">=0.2.0-0 <0.5.0-0"`。DSH 按 `includePrerelease` 比较，所以 0.2.x–0.4.x 的预发布也在范围内，0.5 的预发布不在 |
 | 用户自己的 dsh | `setup.mjs` 的探测脚本 | `bash -lc 'command -v dsh'`、`~/.local/bin/dsh`、`/usr/local/bin/dsh`、`/usr/bin/dsh`，顺着真实路径找到 `@deepseek-ai/dsh` 的 package.json；npm 全局安装时推出前缀，用于更新命令（2026-11-12 起见文末“找不到用户自己的 dsh”）|
 | 页面 | `mirror/client.js` | `SetupDialog`；环境选择器和“添加文件夹”按状态显示 |
 
@@ -313,3 +313,12 @@ Windows 桥接包只声明支持 `win32`，入口再次检查平台；在 WSL �
 - 为什么不改回 `127.0.0.1`：监听 `127.0.0.1` 会被 WSL localhost forwarding 暴露给 Windows（破坏 `0.2.2` 无默认鉴权插件路由与 `0.3.0` 匿名路由的隔离边界），且会把全部桥接流量绕出 `loopback0` 进入 Consomme。
 - 修复：`daemon.mjs` 在 DSH Host 报出监听端口后、对外宣告 `running` 前执行一次轻量 TCP 探测（`chooseConnectLocalAddress`）：NAT / Mirrored 下直连毫秒级通过，继续走无 `localAddress` 快路径（避免每次连接触发 `GnsPortTracker` 的 `bind(0)` 开销）；Consomme 下直连超时后自动切换为 `connect({ host: '127.0.0.2', port, localAddress: '127.0.0.2' })`，让 SYN 与 SYN-ACK 均为 `127.0.0.2 <-> 127.0.0.2`，全程留在 Linux `lo` 且零暴露给 Windows。
 - 验证：78 项单元测试全过（含 `daemon.test.mjs`）；DSH `0.3.0-rc.4` 真实管理器与隔离双 Host 7/7 生命周期测试全过；真实 `0.3.0-rc.4` 宿主上验证 `localAddress: '127.0.0.2'` 登录与 `models/catalog` RPC 零告警。测试机为 mirrored 模式，真实 `networkingMode=consomme` 环境确认待发版后验证。
+
+## 0.4 兼容候选（当前工作树，未发版，2026-12-28）
+
+- 版本声明：`engines.dsh` 放宽为 `>=0.2.0-0 <0.5.0-0`；保留 0.2/0.3 的旧 wire 分支（旧 `workspaceFiles` `path`、`create.cwd` 定时任务、一元 `session/search`），0.4 走新契约。
+- 工作区环境：`workspace/follow` 基线/增量保留 `environments`，WSL 环境与资源路径本地化；`environmentId`/`defaultEnvironmentId` 加 `wsl:` 前缀并按环境路由 `workspace/updateEnvironment`、`workspace/checkResources`；同一目录有多个工作区时不再误折叠，WSL twin 会复制完整目录列表并在本地编辑时同步。
+- 会话与文件：合并 `session/searchStream` 流（`seen` 按 Host 拆分，本地与 WSL 批次合并后只发一个 `done`）；六个 `workspaceFiles` RPC 及 `changes` 流改用 `WorkspaceLocation` 并转换 `location.path`/`options.baseFile`；`workingDirectory` 投影与 `sideConversations` 做本地化和 ID 前缀处理。
+- 定时任务：读取 `target.create.workspaceId`，按 Workspace 路由与创建 twin，`schedule/list|view|edit|run` 在折叠 twin 之间双向改写工作区 ID。
+- 客户端与插件：注册新的 `workspace.dialogs.directoryFlow`；打包 Desktop 的详情预览图片改用 blob URL；处理 `sessionFileAddress` 的 `?host=` 后缀、插件事务的 `diagnostic` 错误字段和 0.4 插件标签缓存；支持多文件 `dsh.bundle.patch`、group 配置子项、相对 `file:`/`link:` 依赖与脚本隔离客户端行。
+- 验证：88 项单元测试全过；真实 DSH `0.4.0-rc.1` 管理器与隔离双 Host 7/7 生命周期测试全过；隔离双 Host 上 6 项 0.4 接口实测全过（`workspace/follow` 环境、`workspaceFiles` location、环境编辑/检查、合并 `session/searchStream` 实际命中 2 条、`schedule` workspaceId/twin、`models/catalog`）。Desktop 仍由隔离 Linux 私有副本模拟，原生 Windows Electron 窗口、真实 WSL/Consomme 与 npm 包发布尚未验收。

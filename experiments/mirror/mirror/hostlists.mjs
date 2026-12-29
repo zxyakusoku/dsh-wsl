@@ -37,16 +37,18 @@ export const mergeDeleteInactive = (mine, theirs) => ({ deleted: (mine?.deleted 
  * A task that creates its Session (`new`, `new_once`, or no target) runs where that Session would: in WSL for a
  * folder that lives there or a folder whose run location is WSL, else here.
  * @param request - the page's ScheduleCreateRequest.
- * @param where - (cwd) => 'wsl' | 'local' for the folder the new Session would use; undefined cwd means the Host's
- *   default folder, which is this Host's.
- * @returns 'by-id' (leave it to routeOf), or { host, cwdForWsl? }.
+ * @param whereCwd - (cwd) => 'wsl' | 'local' for a `create.cwd` target (DSH 0.3 and earlier, and ungrouped sessions).
+ * @param whereWorkspace - (workspaceId) => 'wsl' | 'local' for a `create.workspaceId` target (DSH 0.4+).
+ * @returns 'by-id' (leave it to routeOf), or { host }.
  */
-export function placeSchedule(request, where) {
+export function placeSchedule(request, whereCwd, whereWorkspace = whereCwd) {
   const target = request?.target
   if (target?.kind === 'session') return 'by-id'
+  const workspaceId = target?.create?.workspaceId
+  if (typeof workspaceId === 'string' && workspaceId !== '') return { host: whereWorkspace(workspaceId) }
   const cwd = target?.create?.cwd
   if (typeof cwd !== 'string' || cwd === '') return { host: 'local' }
-  return { host: where(cwd) }
+  return { host: whereCwd(cwd) }
 }
 
 /** Rewrite the folder of every task target that creates its Session (`create.cwd`), e.g. WSL path ↔ this Host's form. */
@@ -56,6 +58,18 @@ export function mapScheduleCwds(value, map) {
   const out = {}
   for (const [key, item] of Object.entries(value)) out[key] = mapScheduleCwds(item, map)
   if ((out.kind === 'new' || out.kind === 'new_once') && typeof out.create?.cwd === 'string' && out.create.cwd !== '') out.create = { ...out.create, cwd: map(out.create.cwd) }
+  return out
+}
+
+/** Rewrite the Workspace of every task target that creates its Session (`create.workspaceId`), e.g. a folded twin. */
+export function mapScheduleWorkspaces(value, map) {
+  if (Array.isArray(value)) return value.map((item) => mapScheduleWorkspaces(item, map))
+  if (!value || typeof value !== 'object') return value
+  const out = {}
+  for (const [key, item] of Object.entries(value)) out[key] = mapScheduleWorkspaces(item, map)
+  if ((out.kind === 'new' || out.kind === 'new_once') && typeof out.create?.workspaceId === 'string' && out.create.workspaceId !== '') {
+    out.create = { ...out.create, workspaceId: map(out.create.workspaceId) }
+  }
   return out
 }
 
@@ -119,7 +133,7 @@ export function mergeWebProviders(mine, theirs, { describe = () => undefined } =
   return out
 }
 
-/** session/modelCatalog: { default: { provider, model }, routableProviders, groups: [{ id, name, models: [{ id, name }] }] }. */
+/** models/catalog (session/modelCatalog on DSH 0.2): { default, routableProviders, groups, failures?, auxiliarySlots? }. */
 export function mergeModelCatalog(mine, theirs, { choice, label = (name) => `${name} · WSL` } = {}) {
   const groups = (mine.groups ?? []).map((g) => ({ ...g, models: [...(g.models ?? [])] }))
   for (const g of theirs?.groups ?? []) {
@@ -130,5 +144,17 @@ export function mergeModelCatalog(mine, theirs, { choice, label = (name) => `${n
   }
   const listed = (p) => p && groups.some((g) => g.id === p.provider && g.models.some((m) => m.id === p.model))
   const routable = [...new Set([...(mine.routableProviders ?? []), ...(theirs?.routableProviders ?? [])])]
-  return { ...mine, groups, ...(mine.routableProviders || theirs?.routableProviders ? { routableProviders: routable } : {}), default: listed(choice) ? { ...mine.default, ...choice } : mine.default }
+  const failures = [...(mine.failures ?? []), ...(theirs?.failures ?? []).filter((failure) => !(mine.failures ?? []).some((own) => own.id === failure.id))]
+  // Auxiliary task descriptors are independent of provider availability; merge them so WSL-only tasks stay visible.
+  const auxiliarySlots = mine.auxiliarySlots === undefined && theirs?.auxiliarySlots === undefined ? undefined : [
+    ...(mine.auxiliarySlots ?? []),
+    ...(theirs?.auxiliarySlots ?? []).filter((slot) => !(mine.auxiliarySlots ?? []).some((own) => own.settingsNs === slot.settingsNs)),
+  ]
+  return {
+    ...mine, groups,
+    ...(mine.routableProviders || theirs?.routableProviders ? { routableProviders: routable } : {}),
+    ...(failures.length || mine.failures !== undefined ? { failures } : {}),
+    ...(auxiliarySlots !== undefined ? { auxiliarySlots } : {}),
+    default: listed(choice) ? { ...mine.default, ...choice } : mine.default,
+  }
 }

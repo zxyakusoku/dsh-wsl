@@ -69,7 +69,13 @@ export function bundlePatches(profileDir, parseYaml) {
     try {
       const dir = join(profileDir, 'node_modules', bundle)
       const patch = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).dsh?.bundle?.patch
-      if (typeof patch === 'string') out.push({ bundle, items: parseYaml(readFileSync(join(dir, patch), 'utf8')) })
+      // DSH 0.4 allows an ordered list of patch files; apply all of them in order.
+      const items = []
+      for (const file of Array.isArray(patch) ? patch : typeof patch === 'string' ? [patch] : []) {
+        if (typeof file !== 'string' || file === '') continue
+        try { const parsed = parseYaml(readFileSync(join(dir, file), 'utf8')); if (Array.isArray(parsed)) items.push(...parsed) } catch {}
+      }
+      if (items.length) out.push({ bundle, items })
     } catch {}
   }
   return out
@@ -130,8 +136,16 @@ export function apply(ctx) {
     // `disabled: true` looked for here, and leaving the tag unknown printed a YAML warning on every read.
     // Resolved from the client-modules package itself: under pnpm only a package's own folder sees its dependencies.
     let parse
-    for (const base of [real(modulesClient), process.argv[1], join(root, 'wsl-agent.js')]) {
-      if (typeof base !== 'string') continue
+    const parserBases = [real(modulesClient), process.argv[1], join(root, 'wsl-agent.js')].filter((base) => typeof base === 'string')
+    // In DSH 0.4 `yaml` belongs to dsh-app-boot rather than dsh-client-modules; under pnpm only that package's own
+    // store folder can resolve it, so try it through the real app-boot package first.
+    try {
+      if (typeof process.argv[1] === 'string') {
+        const appBoot = createRequire(process.argv[1]).resolve('@deepseek-ai/dsh-app-boot/package.json')
+        parserBases.unshift(createRequire(appBoot).resolve('yaml'))
+      }
+    } catch {}
+    for (const base of parserBases) {
       try { ({ parse } = createRequire(base)('yaml')); break } catch {}
     }
     if (parse === undefined) throw new Error('yaml cannot be resolved from the DSH installation')

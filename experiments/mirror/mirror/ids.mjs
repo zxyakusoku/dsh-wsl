@@ -7,7 +7,7 @@
 
 export const PREFIX = 'wsl:'
 
-const IDENTITY = /^(?:workspaceIds?|beforeWorkspaceId|(?:[a-zA-Z]*Session|session)Ids?|parentSession|agentId|workspaceFileScopeId|eventId|scheduleId)$/
+const IDENTITY = /^(?:workspaceIds?|beforeWorkspaceId|environmentIds?|beforeEnvironmentId|defaultEnvironmentId|sideConversations|(?:[a-zA-Z]*Session|session)Ids?|parentSession|agentId|workspaceFileScopeId|eventId|scheduleId)$/
 const resource = (value) => value?.kind === 'session' || value?.kind === 'workspace'
 const member = (value) => (value?.role === 'lead' || value?.role === 'teammate') && typeof value?.name === 'string'
 

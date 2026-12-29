@@ -2,8 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { changeSource, followState, insertedIds, installArg, mergePatches, noteFollowed, packageOf, planManifest, runDsh, sourceInstallSpec, syncFollow } from '../agent/follow.mjs'
+import { join, resolve as resolvePath } from 'node:path'
+import { bundlePatchFiles, changeSource, followState, insertedIds, installArg, mergePatches, noteFollowed, packageOf, planManifest, resolveRelativeSpec, runDsh, sourceInstallSpec, syncFollow } from '../agent/follow.mjs'
 
 const manifest = (deps, bundles) => ({ name: 'p', dependencies: deps, dsh: { profile: { bundles } } })
 const BASE = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']
@@ -47,7 +47,20 @@ test('config of followed plugins merges three ways; official settings are not fo
   m = mergePatches([{ ...model, config: { model: 'b' } }], [model], {}, owned)
   assert.deepEqual([m.target, m.changed], [[model], { source: false, target: false }])
   assert.deepEqual([...insertedIds([{ insert: [{ id: 'a', insert: [{ id: 'b' }] }] }, { id: 'c', disabled: true }])], ['a', 'b'])
+  assert.deepEqual([...insertedIds([{ insert: [{ id: 'group', group: true, config: [{ id: 'child', name: 'x' }] }] }, { id: 'existing-group', config: [{ id: 'patched-child', name: 'y' }] }])], ['group', 'child', 'patched-child'])
   assert.equal(packageOf('@x/y/z'), '@x/y'); assert.equal(packageOf('tuning/wait'), 'tuning')
+})
+
+test('DSH 0.4 patch lists and relative local plugin specs are handled', () => {
+  assert.deepEqual(bundlePatchFiles('/pkg', { dsh: { bundle: { patch: ['a.yml', 'b.yml'] } } }), ['/pkg/a.yml', '/pkg/b.yml'])
+  assert.deepEqual(bundlePatchFiles('/pkg', {}), ['/pkg/cordis.patch.yml'])
+  const profile = '/home/u/.dsh/profiles/web'
+  assert.equal(resolveRelativeSpec('link:../plugin', profile), `link:${resolvePath(profile, '../plugin')}`)
+  assert.equal(resolveRelativeSpec('file:./plugin.tgz', profile), `file:${resolvePath(profile, './plugin.tgz')}`)
+  assert.equal(resolveRelativeSpec('link:/absolute/plugin', profile), 'link:/absolute/plugin')
+  const source = manifest({ local: 'link:../plugin' }, [...BASE, 'local'])
+  const planned = planManifest(source, manifest({}, [...BASE]), {}, (spec) => resolveRelativeSpec(spec, profile))
+  assert.deepEqual(planned.add, [['local', `link:${resolvePath(profile, '../plugin')}`]])
 })
 
 test('a sync on disk: plugins added with dsh plugin, bundles and config written, state kept', () => {

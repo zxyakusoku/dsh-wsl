@@ -21,7 +21,7 @@ const text = (value, fallback) => {
  */
 export function wslBundles(bundles) {
   return bundles
-    .filter((b) => !INTERNAL.has(b.name) && (b.official || b.installed))
+    .filter((b) => !INTERNAL.has(b.name) && (b.installed || (b.official && b.listedByDefault !== false)))
     .map((b) => ({
       name: b.name,
       title: text(b.meta?.title, b.name),

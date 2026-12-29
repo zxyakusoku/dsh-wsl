@@ -67,6 +67,18 @@ test('0.3 probes both supported Node lines and installs a compatible Node before
   assert.match(commandsFor(fresh, desktopVersion), /node-v24\.22\.3-linux-x64/)
 })
 
+test('0.4 probes both supported Node lines before aligning an older WSL DSH', () => {
+  const desktopVersion = '0.4.0-rc.1'
+  const nodes = ['24.22.2', '24.22.3', '26.13.0', '26.13.1'].map(version => ({ path: `/n/${version}/node`, version: `v${version}` }))
+  // The older WSL copy declares only >=24.9.0, but the 0.4 target it would update to needs 24.22.3.
+  const oldWsl = { ...own('0.3.0-rc.4'), engines: '>=24.9.0' }
+  const status = evaluate({ desktopVersion, listing: ubuntu, chosen: { mode: 'reuse' }, probe: probe({ nodes, own: oldWsl }) })
+  assert.equal(status.state, 'version-mismatch')
+  assert.equal(status.node, nodes[1])
+  assert.deepEqual(status.checked.nodes.map(n => n.ok), [false, true, false, true])
+  assert.equal(status.checked.range, '^24.22.3 || >=26.13.1')
+})
+
 test('states', () => {
   const at = (listing, p, chosen) => evaluate({ desktopVersion: '0.2.2', listing, chosen, probe: p })
   assert.equal(at({ error: 'ENOENT' }).state, 'no-wsl')

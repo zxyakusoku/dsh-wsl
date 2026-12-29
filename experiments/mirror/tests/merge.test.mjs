@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { mergeGraphs, requestedPackages } from '../mirror/merge.mjs'
-import { disabledByPatches } from '../agent/index.mjs'
+import { bundlePatches, disabledByPatches } from '../agent/index.mjs'
 
 const release = { version: '0.2.2-rc.1', commit: 'c59d10a' }
 const row = (id, rev) => ({ id, url: `plugins/??${id}/client.js&rev=${rev}`, rev })
@@ -25,6 +28,27 @@ test('dynamic client rows retain immediate execution, style isolation and packag
   assert.deepEqual(graph.entries.at(-1), dynamic)
   assert.equal(graph.batches.at(-1).phase, 'application')
   assert.deepEqual(requestedPackages('/plugins/dsh-sentinel/assets/theme.css'), ['dsh-sentinel'])
+})
+
+test('DSH 0.4 script-isolated rows load from their own url, not a batch', () => {
+  const scripted = { ...row('dsh-sentinel', 's'), isolation: 'script' }
+  const { graph } = mergeGraphs(local, { ...remote, graph: { ...remote.graph, entries: [scripted] } }, order)
+  assert.ok(graph.entries.some((r) => r.id === 'dsh-sentinel'))
+  assert.ok(!graph.batches.some((batch) => batch.entries.includes('dsh-sentinel')))
+})
+
+test('DSH 0.4 bundle patch lists contribute every patch file in order', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-bundle-patches-'))
+  try {
+    const profile = join(root, 'profile'), pkg = join(profile, 'node_modules', 'multi')
+    mkdirSync(pkg, { recursive: true })
+    writeFileSync(join(profile, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['multi'] } } }))
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ dsh: { bundle: { patch: ['one.yml', 'two.yml'] } } }))
+    writeFileSync(join(pkg, 'one.yml'), JSON.stringify([{ id: 'off-one', disabled: true }]))
+    writeFileSync(join(pkg, 'two.yml'), JSON.stringify([{ insert: [{ id: 'own' }] }]))
+    const parsed = bundlePatches(profile, (text) => JSON.parse(text))
+    assert.deepEqual(parsed, [{ bundle: 'multi', items: [{ id: 'off-one', disabled: true }, { insert: [{ id: 'own' }] }] }])
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 test('remote user rows are added or replace the local row; builtin rows stay local', () => {

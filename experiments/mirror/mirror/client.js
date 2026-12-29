@@ -34,8 +34,10 @@ window.__ModuleLoader__.load({
       const wslUncOf = (address) => {
         const m = /^dsh-resource:\/\/file\/session\/[^/]*\/(.*)$/s.exec(typeof address === 'string' ? address : '')
         if (!m) return undefined
+        // DSH 0.4 appends an optional ?host=<hostId> to file addresses; it is not part of the filesystem path.
+        const pathPart = m[1].split(/[?#]/, 1)[0]
         let path
-        try { path = m[1].split('/').map(decodeURIComponent).join('/') } catch { return undefined }
+        try { path = pathPart.split('/').map(decodeURIComponent).join('/') } catch { return undefined }
         return /^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+\/./i.test(path) ? path : undefined
       }
       const wrapped = new WeakMap()
@@ -711,7 +713,7 @@ window.__ModuleLoader__.load({
       if (result?.error) {
         const detail = result.error.diagnostic || result.error.message || result.packageResult?.output
         const restored = update?.restore
-        return { text: t('actionFailed', { what, error: result.error.code === 'operation-error' ? t('updateFailed') : result.error.message ?? result.error.code }) + (restored ? ' ' + t(!restored.error && ['applied', 'restart-required'].includes(restored.application) ? 'restoredVersion' : 'restoreFailed', { version: update.from }) : ''), error: true,
+        return { text: t('actionFailed', { what, error: result.error.code === 'operation-error' ? t('updateFailed') : result.error.message ?? result.error.diagnostic ?? result.error.code }) + (restored ? ' ' + t(!restored.error && ['applied', 'restart-required'].includes(restored.application) ? 'restoredVersion' : 'restoreFailed', { version: update.from }) : ''), error: true,
           details: [detail, restored?.error?.diagnostic, restored?.packageResult?.output].filter(Boolean).join('\n'), logPath: result.packageResult?.logPath }
       }
       return { text: t('outcome', { what, result: app && app !== 'applied' ? (AFTER[app] ? t(AFTER[app]) : app) : t('applied') }), error: app === 'failed' }
@@ -795,10 +797,41 @@ window.__ModuleLoader__.load({
       }
       React.useEffect(read, [name, version, language])
       const path = state.status === 'ready' && state.detail.status === 'found' ? state.detail.path : undefined
-      const images = React.useMemo(() => path === undefined ? undefined : {
-        resolve: (destination) => /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(destination) ? undefined
-          : new URL(`wsl-bridge/plugin-file?${new URLSearchParams({ bundle: name, document: path, path: destination, ...(preview ? { preview: '1', version } : {}) })}`, document.baseURI).href,
+      const [imageVersion, setImageVersion] = React.useState(0)
+      const imageUrls = React.useRef(new Map())
+      const alive = React.useRef(false)
+      React.useEffect(() => {
+        alive.current = true
+        return () => {
+          alive.current = false
+          for (const entry of imageUrls.current.values()) if (entry.url) URL.revokeObjectURL(entry.url)
+          imageUrls.current.clear()
+        }
       }, [name, path, preview, version])
+      const images = React.useMemo(() => {
+        if (path === undefined) return undefined
+        return {
+          resolve: (destination) => {
+            if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/iu.test(destination)) return undefined
+            const url = new URL(`wsl-bridge/plugin-file?${new URLSearchParams({ bundle: name, document: path, path: destination, ...(preview ? { preview: '1', version } : {}) })}`, document.baseURI).href
+            // DSH 0.4's DetailDocument accepts HTTP(S) directly, and for other origins only blob:/data: or known Host routes.
+            if (/^https?:/i.test(url)) return url
+            const key = `${url}\u0000${destination}`
+            const known = imageUrls.current.get(key)
+            if (known) return known.url
+            const entry = { url: undefined }
+            imageUrls.current.set(key, entry)
+            void fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(async (response) => {
+              if (!response.ok) throw new Error(`HTTP ${response.status}`)
+              const blob = await response.blob()
+              if (!alive.current) return
+              entry.url = URL.createObjectURL(blob)
+              setImageVersion((value) => value + 1)
+            }).catch(() => {})
+            return undefined
+          },
+        }
+      }, [name, path, preview, version, imageVersion])
       if (!UI?.DetailDocument || !UI.useDetailDocumentLabels || !UI.detailDocumentState) {
         if (state.status !== 'ready' || state.detail.status !== 'found') return null
         return h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.6, color: MUTED, margin: 0 } }, state.detail.markdown)
@@ -1020,15 +1053,37 @@ window.__ModuleLoader__.load({
           const desktop = globalThis.__DSH_DIRECTORY_PICKER__
           const nativePick = desktop === undefined ? () => c.uiWorkspace.pickDirectory() : () => desktop.pick()
           const injected = () => ({ nativePick, ui: c.uiWorkspace })
-          for (const name of ['conversation.hero.workspace.directoryFlow', 'sidebar.workspaces.directoryFlow', 'workspace.picker.directoryFlow']) {
+          for (const name of ['conversation.hero.workspace.directoryFlow', 'sidebar.workspaces.directoryFlow', 'workspace.picker.directoryFlow', 'workspace.dialogs.directoryFlow']) {
             c.effect(() => c.slots.inject(name, () => c.slots.register({ name, priority: -1, inject: injected }, FolderFlow)), `wsl-mirror: ${name}`)
           }
         })
-        // The tab is named after the distribution the WSL side runs in, once known.
+        // The tab is named after the distribution the WSL side runs in, once known. DSH 0.4's Plugins page caches
+        // tab labels per slot version, so re-register after the distribution arrives to let the ledger re-read it.
         let tabDistro
-        api('wsl-bridge/setup').then((s) => { if (s?.distro) tabDistro = s.distro }, () => {})
+        let tabRegistered = false
+        let disposeTab
+        let disposed = false
         const tabLabel = () => (tabDistro ? t('wslDistro', { distro: tabDistro }) : 'WSL')
-        ctx.effect(() => ctx.slots.inject('plugins.tab', () => ctx.slots.register({ name: 'plugins.tab', id: 'wsl-plugins', label: tabLabel, order: 50, locale: NS }, WslPluginsTab)), 'wsl-mirror: WSL tab on the Plugins page')
+        const registerTab = () => {
+          if (disposed) return
+          disposeTab?.()
+          disposeTab = ctx.slots.register({ name: 'plugins.tab', id: 'wsl-plugins', label: tabLabel, order: 50, locale: NS }, WslPluginsTab)
+        }
+        const disposeInjection = ctx.slots.inject('plugins.tab', () => {
+          tabRegistered = true
+          registerTab()
+          return () => { tabRegistered = false; disposeTab?.(); disposeTab = undefined }
+        })
+        ctx.effect(() => () => {
+          disposed = true
+          disposeInjection?.()
+          disposeTab?.(); disposeTab = undefined
+        }, 'wsl-mirror: WSL tab on the Plugins page')
+        api('wsl-bridge/setup').then((s) => {
+          if (disposed || !s?.distro || s.distro === tabDistro) return
+          tabDistro = s.distro
+          if (tabRegistered) registerTab()
+        }, () => {})
       },
     }
   },

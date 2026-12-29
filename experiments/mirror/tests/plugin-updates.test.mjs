@@ -24,6 +24,15 @@ test('the WSL page retains native update support and concrete diagnostics', () =
   assert.equal(card.error, 'tarball extraction failed')
 })
 
+test('DSH 0.4 on-demand official bundles are hidden in the WSL tab unless installed', () => {
+  const cards = wslBundles([
+    { name: 'hidden', official: true, listedByDefault: false },
+    { name: 'shown', official: true },
+    { name: 'mine', installed: true },
+  ])
+  assert.deepEqual(cards.map((card) => card.name), ['mine', 'shown'])
+})
+
 test('following an update pins the same version and keeps a disabled source bundle disabled', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-follow-update-'))
   try {
