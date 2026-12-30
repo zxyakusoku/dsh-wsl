@@ -16,7 +16,7 @@ import { homedir } from 'node:os'
 import { isWsl, routeOf, toPage, toWsl, translate } from './ids.mjs'
 import { applyWorkspaceFrame, baselineFrames, localizeControlFrame, localizeSessions, mergeWorkspaces, pathMapping, placeSession, prefixEvent, prefixProjections } from './sessions.mjs'
 import { remoteError, upgradeHeaders, WslMux } from './remote-mux.mjs'
-import { mapScheduleCwds, mapScheduleWorkspaces, mergeDeleteInactive, mergeModelCatalog, mergePermissionCatalog, mergePresets, mergeScheduleCatalog, mergeScheduleList, mergeWebProviders, placeSchedule } from './hostlists.mjs'
+import { knownPresetIds, mapScheduleCwds, mapScheduleWorkspaces, mergeableWslPresets, mergeDeleteInactive, mergeModelCatalog, mergePermissionCatalog, mergePresets, mergeScheduleCatalog, mergeScheduleList, mergeWebProviders, placeSchedule, usesNewModeModel } from './hostlists.mjs'
 import { createChoices, hasModel } from './refs.mjs'
 import { combineSearchDone, searchPayloadFor } from './search.mjs'
 import { admitted } from './agent/http.mjs'
@@ -310,7 +310,7 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
       const { mine, theirs } = await presets(req)
       if (!mine?.ok) return reply(res, message.rpcId, mine ?? failure('internal', 'no preset list'))
       const choice = choices.choice('agent-preset-registry').selectedDefault
-      return reply(res, message.rpcId, { ok: true, value: { ...mine.value, presets: mergePresets(mine.value.presets, theirs, { choice, text: presetText() }) } })
+      return reply(res, message.rpcId, { ok: true, value: { ...mine.value, presets: mergePresets(mine.value.presets, theirs, { choice, text: presetText(usesNewModeModel(mine.value)) }) } })
     }
     if (PICK_LISTS.has(endpoint)) {
       const [mine, theirs] = await Promise.all([ownHost(req, pathname, body), rpc(endpoint, args).catch(() => undefined)])
@@ -393,13 +393,30 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
     const c = choices.choice('agent-default-model')
     return typeof c.provider === 'string' && typeof c.model === 'string' ? { provider: c.provider, model: c.model } : undefined
   }
-  const OFFICIAL_PRESETS = { standard: { zh: '标准模式', en: 'Standard mode' }, ptc: { zh: 'PTC 模式', en: 'PTC mode' }, minimal: { zh: '极简模式', en: 'Minimal mode' }, cordis: { zh: '创造模式', en: 'Creator mode' } }
-  const presetText = () => ({
-    name: (row) => row.name ?? (OFFICIAL_PRESETS[row.id] ? pick(OFFICIAL_PRESETS[row.id]) : row.id),
-    label: (name) => `${name} · WSL`,
-    windowsUses: (name) => pick({ zh: `作为新任务默认时，只用于在 WSL 运行的任务；在 Windows 运行的任务用「${name}」。`, en: `As the default for new tasks it applies to tasks that run in WSL; tasks that run on Windows use "${name}".` }),
-    wslUses: (name) => pick({ zh: `作为新任务默认时，只用于在 Windows 运行的任务；在 WSL 运行的任务用「${name}」。`, en: `As the default for new tasks it applies to tasks that run on Windows; tasks that run in WSL use "${name}".` }),
-  })
+  const OFFICIAL_PRESET_NAMES = {
+    old: {
+      standard: { zh: '标准模式', en: 'Standard mode' },
+      ptc: { zh: 'PTC 模式', en: 'PTC mode' },
+      minimal: { zh: '极简模式', en: 'Minimal mode' },
+      cordis: { zh: '创造模式', en: 'Creator mode' },
+      chat: { zh: '聊天模式', en: 'Chat mode' },
+    },
+    new: {
+      ptc: { zh: '智能体模式', en: 'Agent mode' },
+      chat: { zh: '聊天模式', en: 'Chat mode' },
+      standard: { zh: '传统模式', en: 'Legacy mode' },
+      minimal: { zh: '极简模式', en: 'Minimal mode' },
+    },
+  }
+  const presetText = (newModes = false) => {
+    const official = OFFICIAL_PRESET_NAMES[newModes ? 'new' : 'old']
+    return {
+      name: (row) => row.name ?? (Object.hasOwn(official, row.id) ? pick(official[row.id]) : row.id),
+      label: (name) => `${name} · WSL`,
+      windowsUses: (name) => pick({ zh: `作为新任务默认时，只用于在 WSL 运行的任务；在 Windows 运行的任务用「${name}」。`, en: `As the default for new tasks it applies to tasks that run in WSL; tasks that run on Windows use "${name}".` }),
+      wslUses: (name) => pick({ zh: `作为新任务默认时，只用于在 Windows 运行的任务；在 WSL 运行的任务用「${name}」。`, en: `As the default for new tasks it applies to tasks that run on Windows; tasks that run in WSL use "${name}".` }),
+    }
+  }
   const wslProviderText = (kind) => kind === 'search'
     ? { zh: '来自 WSL 中的插件。选它时，在 WSL 运行的任务用它，在 Windows 运行的任务用 Windows 这边的默认搜索服务。', en: 'From a plugin in WSL. When chosen, tasks that run in WSL use it and tasks that run on Windows use the default search provider on Windows.' }
     : { zh: '来自 WSL 中的插件。选它时，在 WSL 运行的任务用它，在 Windows 运行的任务用 Windows 这边的默认读取方式。', en: 'From a plugin in WSL. When chosen, tasks that run in WSL use it and tasks that run on Windows use the default fetch provider on Windows.' }
@@ -428,17 +445,19 @@ export function installSessionRouting(ctx, { bridge, remoteOrigin, cookie, forwa
     return folder !== undefined && runTargets.get(folder.workspaceId) === 'wsl' ? 'wsl' : 'local'
   }
 
-  // Agent presets (modes): plugins usually live in WSL, so the mode list shows both Hosts'. A mode only the WSL Host has
-  // is marked, and choosing it for a task that runs here says to switch the run location.
+  // Agent presets (modes): plugins usually live in WSL, so custom modes only the WSL Host has are still offered. On
+  // DSH 0.4.1's single-Agent-mode model, an older WSL Host's official Standard/PTC/Minimal/Creator rows are dropped
+  // unless this Host still offers them (mergeableWslPresets): the picker keeps the default Agent mode the new version
+  // defines rather than bringing the four-mode choice back.
   const presetCall = (req, endpoint) => ownHost(req, `/api/${endpoint}`, Buffer.from(JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: endpoint, payload: { args: {} } })))
   async function presets(req) {
     const [mine, theirs] = await Promise.all([presetCall(req, 'agentPresets/list').then((r) => r?.result), rpc('agentPresets/list', {}).catch(() => undefined)])
-    return { mine, theirs: theirs?.ok ? theirs.value.presets : [] }
+    return { mine, theirs: mergeableWslPresets(mine?.value, theirs?.ok ? theirs.value.presets : []) }
   }
   async function wslOnlyPreset(req, id) {
     if (typeof id !== 'string') return undefined
     const { mine, theirs } = await presets(req)
-    if (!mine?.ok || mine.value.presets.some((p) => p.id === id)) return undefined
+    if (!mine?.ok || knownPresetIds(mine.value).has(id)) return undefined
     const row = theirs.find((p) => p.id === id)
     if (!row) return undefined
     return failure('agent-preset/not-found', pick({ zh: `"${row.name ?? id}" 模式来自 WSL 中的插件，只能用于在 WSL 中运行的任务。请在输入框下方把运行位置切换到 WSL。`, en: `The "${row.name ?? id}" mode comes from a plugin in WSL and works only for tasks that run in WSL. Switch the run location under the input box to WSL.` }))

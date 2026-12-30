@@ -77,6 +77,32 @@ export function mapScheduleWorkspaces(value, map) {
 // WSL-only entries are added and marked; the default shown is the person's choice (refs.mjs), and when only one Host
 // has it, that entry says what the other Host's tasks use instead. Texts come from the caller (language.mjs).
 
+// DSH 0.4.1 replaced the four official modes with Agent mode (ptc) as the default, Chat (chat), a hidden Minimal
+// (minimal) and a switchable Legacy (standard); Creator (cordis) was removed. Its roster carries `legacyIds` or
+// `unavailable` for the presets the picker no longer offers. A WSL Host on 0.4.0 still lists the old official modes;
+// they must not bring the four-mode picker back. Custom WSL presets still follow the local Host's new modes.
+export const OFFICIAL_PRESET_IDS = new Set(['standard', 'ptc', 'minimal', 'cordis', 'chat'])
+
+/** Whether a roster uses DSH 0.4.1's mode model (hidden/legacy metadata alongside the offered presets). */
+export const usesNewModeModel = (roster) => roster !== undefined && (roster.legacyIds !== undefined || roster.unavailable !== undefined)
+
+/** Every preset id the local Host knows, including hidden or legacy presets left out of its picker. */
+export const knownPresetIds = (roster) => new Set([
+  ...(roster?.presets ?? []).map((preset) => preset.id),
+  ...Object.keys(roster?.unavailable ?? {}),
+])
+
+/**
+ * The WSL presets that may join a local roster on the new mode model: custom WSL presets, plus the official modes
+ * this Host still offers (the default Agent mode; Chat when present). Old official modes the local Host stopped
+ * offering are dropped. On DSH 0.4.0 and older, the whole WSL list is kept.
+ */
+export function mergeableWslPresets(mine, theirs = []) {
+  if (!usesNewModeModel(mine)) return theirs
+  const offered = new Set((mine?.presets ?? []).map((preset) => preset.id))
+  return theirs.filter((preset) => !OFFICIAL_PRESET_IDS.has(preset.id) || offered.has(preset.id))
+}
+
 // The page shows a description as one paragraph (line breaks collapse to a space), so the note follows as a sentence.
 const CJK_END = /[\u3000-\u9fff\uff00-\uffef]$/
 function withNote(description, note) {

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { routeOf, translate } from '../mirror/ids.mjs'
-import { mapScheduleCwds, mapScheduleWorkspaces, mergeDeleteInactive, mergeScheduleCatalog, mergeScheduleList, placeSchedule } from '../mirror/hostlists.mjs'
+import { knownPresetIds, mapScheduleCwds, mapScheduleWorkspaces, mergeableWslPresets, mergeDeleteInactive, mergePresets, mergeScheduleCatalog, mergeScheduleList, placeSchedule, usesNewModeModel } from '../mirror/hostlists.mjs'
 
 const S = 'session-11111111-2222-3333-4444-555555555555'
 const task = (id, extra = {}) => ({ id, kind: 'after', title: 't', prompt: 'p', status: 'active', target: { kind: 'session', sessionId: S }, involvedSessionIds: [S], ...extra })
@@ -75,4 +75,28 @@ test('the Workspace of a task that creates its Session is mapped through a folde
     value[2],
   ])
   assert.deepEqual(mapScheduleWorkspaces({ request: { patch: { target: { kind: 'new', create: { workspaceId: 'local' } } } } }, rewrite), { request: { patch: { target: { kind: 'new', create: { workspaceId: 'wsl:twin' } } } } })
+})
+
+test('DSH 0.4.1 mode roster: an older WSL side does not bring the four official modes back', () => {
+  const local = {
+    presets: [{ id: 'ptc', isDefault: true }, { id: 'chat' }],
+    legacyIds: ['standard', 'cordis'],
+    legacyEnabled: false,
+    unavailable: { standard: { id: 'standard' }, minimal: { id: 'minimal' }, cordis: { id: 'standard' } },
+  }
+  const oldWsl = [
+    { id: 'standard', isDefault: true }, { id: 'ptc' }, { id: 'minimal' }, { id: 'cordis' }, { id: 'chat' },
+    { id: 'tuned', name: 'Tuned', description: 't' },
+  ]
+  assert.equal(usesNewModeModel(local), true)
+  assert.equal(usesNewModeModel({ presets: [{ id: 'standard' }] }), false)
+  assert.deepEqual([...knownPresetIds(local)], ['ptc', 'chat', 'standard', 'minimal', 'cordis'])
+  // Old official modes the local Host no longer offers are dropped; the default Agent mode and a custom WSL preset stay.
+  assert.deepEqual(mergeableWslPresets(local, oldWsl).map((preset) => preset.id), ['ptc', 'chat', 'tuned'])
+  const text = { label: (name) => `${name} · WSL`, name: (row) => row.name ?? row.id, windowsUses: (name) => `Windows: ${name}`, wslUses: (name) => `WSL: ${name}` }
+  const rows = mergePresets(local.presets, mergeableWslPresets(local, oldWsl), { text })
+  assert.deepEqual(rows.map((row) => [row.id, row.isDefault, row.name]), [['ptc', true, undefined], ['chat', false, undefined], ['tuned', false, 'Tuned · WSL']])
+  // DSH 0.4.0 and older keep the old merge.
+  const oldLocal = { presets: [{ id: 'standard', isDefault: true }, { id: 'ptc' }] }
+  assert.equal(mergeableWslPresets(oldLocal, oldWsl), oldWsl)
 })
